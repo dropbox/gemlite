@@ -389,7 +389,7 @@ def gemv_INT_splitK_kernel(
             k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32) 
 
         if(W_group_mode >= 2): #[2, 3, 4]
-            scales = tl.load(scales_ptrs + k_m * stride_meta_g, eviction_policy=meta_evict_policy) 
+            scales = tl.load(scales_ptrs + k_m * stride_meta_g, mask=offs_bn[None, :] < N, other=0.0, eviction_policy=meta_evict_policy)
         else:
             scales = None
 
@@ -397,7 +397,7 @@ def gemv_INT_splitK_kernel(
             if(zero_is_scalar):
                 zeros = zero_scalar
             else:
-                zeros = tl.load(zeros_ptrs + k_m * stride_meta_g, eviction_policy=meta_evict_policy) 
+                zeros = tl.load(zeros_ptrs + k_m * stride_meta_g, mask=offs_bn[None, :] < N, other=0.0, eviction_policy=meta_evict_policy)
         else:
             zeros = None
         

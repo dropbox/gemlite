@@ -349,7 +349,7 @@ def gemv_INT_kernel(
         k_m = (pid_k * (BLOCK_SIZE_K / group_size)).to(tl.int32)
 
     if(W_group_mode >= 2): #[2, 3, 4]
-        scales = tl.load(scales_ptr + k_m * stride_meta_g + offs_bn[None, :] * stride_meta_n, eviction_policy=meta_evict_policy) 
+        scales = tl.load(scales_ptr + k_m * stride_meta_g + offs_bn[None, :] * stride_meta_n, mask=offs_bn[None, :] < N, other=0.0, eviction_policy=meta_evict_policy)
     else:
         scales = None
     
@@ -357,7 +357,7 @@ def gemv_INT_kernel(
         if(zero_is_scalar):
             zeros = tl.load(zeros_ptr, eviction_policy=a_evict)
         else:
-            zeros = tl.load(zeros_ptr + k_m * stride_meta_g + offs_bn[None, :] * stride_meta_n, eviction_policy=meta_evict_policy) 
+            zeros = tl.load(zeros_ptr + k_m * stride_meta_g + offs_bn[None, :] * stride_meta_n, mask=offs_bn[None, :] < N, other=0.0, eviction_policy=meta_evict_policy)
     else:
         zeros = None
     
