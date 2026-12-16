@@ -82,10 +82,8 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         # if(not (block_size_k * split_k <= g)):
         #     continue
 
-        #Block size should be compatible with minimum-packing
-        if(block_size_k < e):
-            continue
-
+        # BLOCK_SIZE_K may be smaller than elements_per_sample: each int32 word
+        # then contributes only the slice selected by q_shift in that chunk.
 
         even_n = (n % block_size_n == 0)
         even_k = (k % (block_size_k * 2) == 0)
@@ -385,6 +383,10 @@ def gemv_INT_revsplitK_kernel(
     if not EVEN_K:
         a_mask  = (offs_am[:, None] < M) & ((offs_ak[None, :] + BLOCK_SIZE_K) < K)
         b_mask  = ((offs_bk[:, None] + BLOCK_SIZE_K) < K) & (offs_bn[None, :] < N)
+
+    # The second chunk may pack into another bit slice of the same int32 word
+    # when BLOCK_SIZE_K < elements_per_sample. Refresh q_shift for that slice.
+    q_shift = (((offs_k + BLOCK_SIZE_K) % elements_per_sample) * W_nbits).to(tl.int32)[:, None]
 
     #Stage 2
     #-----------------------------------------------------------------------------------------------------------
