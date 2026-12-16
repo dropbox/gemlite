@@ -160,15 +160,36 @@ def enable_cudagraph_autotune(enabled: bool = True):
     set_autotune("fast", use_cuda_graph=enabled)
 
 #Return the default gemv kernel to use for M==1
-def get_default_gemv(W_nbits: int, mx_dtype: bool = False) -> str:
+def get_default_gemv(
+    W_nbits: int,
+    mx_dtype: bool = False,
+    group_size: int = None,
+    elements_per_sample: int = None,
+) -> str:
     #TODO: adapt mx for IS_HIP = True
-    if mx_dtype: 
+    if mx_dtype:
         return 'GEMM_SPLITK' #TODO:'GEMV' if (W_nbits < 8) else 'GEMM_SPLITK' -> Revisit NVFP4 failing test.
-    else:
-        return 'GEMV_REVSPLITK' if (W_nbits < 8) else 'GEMV_SPLITK'
+    if W_nbits >= 8:
+        return 'GEMV_SPLITK'
+    # GEMV_REVSPLITK runs 2 K-stages per scale load (BLOCK_SIZE_K * 2 <= group_size)
+    # and requires BLOCK_SIZE_K >= elements_per_sample. When elements_per_sample <= group_size < 2 * elements_per_sample
+    # (e.g. W1 g=32, W2 g=16 at 32-bit packing), route to GEMV which only needs BLOCK_SIZE_K <= group_size.
+    if (
+        group_size is not None
+        and elements_per_sample is not None
+        and elements_per_sample <= group_size < 2 * elements_per_sample
+    ):
+        return 'GEMV'
+    return 'GEMV_REVSPLITK'
 
 #matmul type selection logic
-def get_matmul_type(batch_size: int, W_nbits: int, mx_dtype: bool = False):
+def get_matmul_type(
+    batch_size: int,
+    W_nbits: int,
+    mx_dtype: bool = False,
+    group_size: int = None,
+    elements_per_sample: int = None,
+):
     gemm_limit = 64
     if batch_size >= gemm_limit:
         return "GEMM"
@@ -176,7 +197,7 @@ def get_matmul_type(batch_size: int, W_nbits: int, mx_dtype: bool = False):
     if batch_size > gemv_limit:
         return "GEMM_SPLITK"
     else:
-        return get_default_gemv(W_nbits, mx_dtype)
+        return get_default_gemv(W_nbits, mx_dtype, group_size, elements_per_sample)
 
 #######################################################################################################################
 def enable_activation_scaling(batch_size):
@@ -255,10 +276,15 @@ def forward_functional(
 
     x = x.view(-1, x.shape[-1])
 
+    group_size          = meta_args[2]
+    elements_per_sample = meta_args[4]
+
     if(matmul_type >= 0):
         matmul_type_str = GEMLITE_MATMUL_TYPES[matmul_type]
     else:
-        matmul_type_str = get_matmul_type(x.shape[0], W_nbits, is_mx_dtype(input_dtype)) #batch_size, W_nbits, is_mx_dtype
+        matmul_type_str = get_matmul_type(
+            x.shape[0], W_nbits, is_mx_dtype(input_dtype), group_size, elements_per_sample
+        )
 
     out = (
         GEMLITE_TRITON_MAPPING[matmul_type_str]
