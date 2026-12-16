@@ -378,5 +378,37 @@ class TestGemLiteLinearTriton(unittest.TestCase):
 
         self.eval(gemlite_linear, ref_fn, tol=5e-3, input_fn=input_fn, _matmul_types=matmul_types)
 
+    def test_low_bit_small_group_gemv_routing(self):
+        from gemlite.core import get_default_gemv
+
+        self.assertEqual(get_default_gemv(1, False, 32, 32), "GEMV")
+        self.assertEqual(get_default_gemv(2, False, 16, 16), "GEMV")
+        self.assertEqual(get_default_gemv(4, False, 64, 8), "GEMV_REVSPLITK")
+
+        cases = ((1, 32), (2, 16)) if _autotune else ((1, 32),)
+        for nbits, group_size in cases:
+            for k in (128, 256):
+                for dtype in (torch.float16, torch.bfloat16):
+                    for fma_mode in (False, True):
+                        torch.manual_seed(0)
+                        n = 1
+                        q = torch.randint(0, 1 << nbits, (n, k), device=device, dtype=torch.uint8)
+                        scales = (torch.rand((n, k // group_size), device=device, dtype=dtype) + 0.01) * 0.05
+                        zeros = torch.rand((n, k // group_size), device=device, dtype=dtype) * 0.5
+                        x = torch.randn((1, k), device=device, dtype=dtype) / 10.0
+
+                        dt = TORCH_TO_DTYPE[dtype]
+                        layer = GemLiteLinearTriton(
+                            nbits, group_size, k, n, input_dtype=dt, output_dtype=dt
+                        )
+                        layer = layer.pack(q, scales, zeros, fma_mode=fma_mode)
+                        out = layer(x)
+
+                        s = scales.repeat_interleave(group_size, dim=1).double()
+                        z = zeros.repeat_interleave(group_size, dim=1).double()
+                        ref = (x.double() @ (q.double() * s - z * s).T).to(dtype)
+                        tol = 1e-2 if dtype == torch.bfloat16 else 2e-3
+                        self.assertTrue((out - ref).abs().max().item() < tol)
+
 if __name__ == '__main__':
     unittest.main()
