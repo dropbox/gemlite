@@ -435,10 +435,11 @@ def gemm_splitK_INT_kernel(
         
         #Meta-data loading policy
         if(W_group_mode > 0):
-            k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32) 
+            k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32)
+            meta_mask = (offs_bn[None, :] < N) & (k_m < K // group_size)
 
         if(W_group_mode >= 2): #[2, 3, 4]
-            scales = tl.load(scales_ptrs + k_m * stride_meta_g, mask=(offs_bn[None, :] < N) & (k_m < K // group_size), other=0.0, eviction_policy=meta_evict_policy)
+            scales = load_ptr(scales_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, not (EVEN_N and EVEN_K))
         else:
             scales = None
 
@@ -446,7 +447,7 @@ def gemm_splitK_INT_kernel(
             if(zero_is_scalar):
                 zeros = zero_scalar
             else:
-                zeros = tl.load(zeros_ptrs  + k_m * stride_meta_g, mask=(offs_bn[None, :] < N) & (k_m < K // group_size), other=0.0, eviction_policy=meta_evict_policy)
+                zeros = load_ptr(zeros_ptrs  + k_m * stride_meta_g, meta_mask, meta_evict_policy, not (EVEN_N and EVEN_K))
         else:
             zeros = None
         
