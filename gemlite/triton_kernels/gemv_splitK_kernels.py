@@ -40,7 +40,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             config.pop('reg_inc_consumer', None)
 
             config['EVEN_M'] = (m % config['BLOCK_SIZE_M'] == 0)
-            config['EVEN_K'] = (k % config['BLOCK_SIZE_K'] == 0)
+            config['EVEN_K'] = (k % (config['BLOCK_SIZE_K'] * config['SPLIT_K']) == 0)
             config['EVEN_N'] = (n % config['BLOCK_SIZE_N'] == 0)
 
             yield triton.Config(config,
@@ -90,7 +90,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
 
         even_m = (m % block_size_m == 0)
         even_n = (n % block_size_n == 0)
-        even_k = (k % block_size_k == 0)
+        even_k = (k % (block_size_k * split_k) == 0)
 
         key = (block_size_m, block_size_n, block_size_k, group_size_m, split_k, A_load_order, dot_prod_mode, num_stages, num_warps)
         
@@ -386,10 +386,11 @@ def gemv_INT_splitK_kernel(
             a = load_ptr(a_ptrs, a_mask, a_evict, not (EVEN_M and EVEN_K)) 
 
         if(W_group_mode > 0):
-            k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32) 
+            k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32)
+            meta_mask = (offs_bn[None, :] < N) & (k_m < K // group_size)
 
         if(W_group_mode >= 2): #[2, 3, 4]
-            scales = tl.load(scales_ptrs + k_m * stride_meta_g, eviction_policy=meta_evict_policy) 
+            scales = load_ptr(scales_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, not (EVEN_N and EVEN_K))
         else:
             scales = None
 
@@ -397,7 +398,7 @@ def gemv_INT_splitK_kernel(
             if(zero_is_scalar):
                 zeros = zero_scalar
             else:
-                zeros = tl.load(zeros_ptrs + k_m * stride_meta_g, eviction_policy=meta_evict_policy) 
+                zeros = load_ptr(zeros_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, not (EVEN_N and EVEN_K))
         else:
             zeros = None
         
