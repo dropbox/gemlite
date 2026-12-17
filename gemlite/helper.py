@@ -37,11 +37,12 @@ def patch_model(model, device, processor, skip_modules=['lm_head', 'vision', 'vi
     Helper function to quantize the whole model from cpu device. 
     The group_size parameter is only used in HQQ for W_nbits <=4, all the other configs do not use this parameter.
     """
-    if(hasattr(processor, "from_hqqlinear")):
+    uses_hqq = hasattr(processor, "from_hqqlinear") and not hasattr(processor, "from_linear")
+    if uses_hqq:
         try:
             from hqq.core.quantize import HQQLinear, BaseQuantizeConfig
-        except ImportException:
-            print("This processor requires the `hqq` package. Install it via `pip install hqq`.")
+        except ImportError:
+            raise ImportError("This processor requires the `hqq` package. Install it via `pip install hqq`.")
     else:
         class _NoHQQ: pass
         HQQLinear = _NoHQQ
@@ -56,11 +57,13 @@ def patch_model(model, device, processor, skip_modules=['lm_head', 'vision', 'vi
         if(any(s in layer.name for s in skip_modules)):
             return layer
         else:
-            if(hasattr(processor, "from_hqqlinear")):
+            if uses_hqq:
                 if(isinstance(layer, torch.nn.Linear)):
                     W_nbits = processor.W_nbits
                     quant_config = BaseQuantizeConfig(nbits=W_nbits, group_size=group_size if W_nbits <=4 else None)
                     layer = HQQLinear(layer, quant_config=quant_config, compute_dtype=layer.weight.dtype, device=device)
+                    layer = processor.from_hqqlinear(layer)
+                elif(isinstance(layer, HQQLinear)):
                     layer = processor.from_hqqlinear(layer)
             else:
                 layer = processor.from_linear(layer)
@@ -217,7 +220,7 @@ class A16Wn:  # 8/4/2-bit weight-only as grouped "INT" / 8/4-bit as MXFP type
             
             gemlite_dtype = TORCH_TO_DTYPE[dtype]
             scales = scales.to(dtype)
-            zeros = zeros.to(dtype)
+            zeros = zeros.to(dtype) if isinstance(zeros, torch.Tensor) else zeros
 
         elif(quant_type == "MXFP"):
             if(W_nbits == 8):
@@ -239,12 +242,12 @@ class A16Wn:  # 8/4/2-bit weight-only as grouped "INT" / 8/4-bit as MXFP type
             W_q, scales = W_q.view([N, K]), scales.view(N, logical_K // group_size)#.float()
 
         in_features, out_features = W_q.shape[::-1] 
-        if(quant_type == "MXFP" and packed):
-            in_features *= 8 // W_nbits
+        if packed:
+            in_features *= (W_q.element_size() * 8) // W_nbits
 
         W_q = W_q.to(self.device)
         scales = scales.to(device=self.device) if (scales is not None) else None
-        zeros = zeros.to(device=self.device) if (zeros is not None) else None
+        zeros = zeros.to(device=self.device) if isinstance(zeros, torch.Tensor) else zeros
         bias = bias.to(device=self.device, dtype=dtype) if (bias is not None) else None
 
         gemlite_linear = GemLiteLinearTriton(W_nbits, 
@@ -350,8 +353,9 @@ class A16Wn_HQQ_INT(A16Wn):
         self.W_nbits = W_nbits
 
     def from_packed_weights(self, W_q_packed, scales, zeros, bias=None):
-        """Load pre-packed weights (already nibble/byte-packed)."""
-        group_size = W_q_packed.numel() * (self.W_nbits // 4) // scales.numel()  # adjust for packing
+        """Load pre-packed weights (already nibble/byte/word-packed)."""
+        elements_per_sample = (W_q_packed.element_size() * 8) // self.W_nbits
+        group_size = W_q_packed.numel() * elements_per_sample // scales.numel()
         return super().from_packed_weights(
             W_q_packed, scales, zeros, self.W_nbits, group_size, bias=bias,
         )
@@ -734,8 +738,9 @@ class A8Wn_HQQ_INT_dynamic(A16Wn):
         self.W_nbits = W_nbits
 
     def from_packed_weights(self, W_q_packed, scales, zeros, bias=None):
-        """Load pre-packed weights (already nibble/byte-packed)."""
-        group_size = W_q_packed.numel() * (self.W_nbits // 4) // scales.numel()
+        """Load pre-packed weights (already nibble/byte/word-packed)."""
+        elements_per_sample = (W_q_packed.element_size() * 8) // self.W_nbits
+        group_size = W_q_packed.numel() * elements_per_sample // scales.numel()
         return self.from_weights_(W_q_packed, scales, zeros, self.W_nbits, group_size, bias=bias, packed=True)
 
     def from_weights(self, W_q, scales, zeros, bias=None):
@@ -766,10 +771,12 @@ class A8Wn_HQQ_INT_dynamic(A16Wn):
             
         W_q = W_q.to(self.device)
         scales = scales.to(device=self.device, dtype=torch.float32 if self.fp32_scale else dtype) if (scales is not None) else None
-        zeros = zeros.to(device=self.device, dtype=dtype) if (zeros is not None) else None
+        zeros = zeros.to(device=self.device, dtype=dtype) if isinstance(zeros, torch.Tensor) else zeros
         bias = bias.to(device=self.device, dtype=dtype) if (bias is not None) else None
 
         in_features, out_features = W_q.shape[::-1]
+        if packed:
+            in_features *= (W_q.element_size() * 8) // W_nbits
 
         gemlite_linear = GemLiteLinearTriton(W_nbits, 
                         group_size=group_size, 
@@ -1235,7 +1242,7 @@ class A16W158_INT:
         gemlite_dtype = TORCH_TO_DTYPE[dtype]
         out_features  = W_q.shape[0]
         in_features   = W_q.shape[1]
-        scales        = torch.ones((out_features, 1), dtype=torch.float32) * weight_scale.item() 
+        scales        = torch.ones((out_features, 1), dtype=torch.float32, device=self.device) * weight_scale.item()
 
         gemlite_linear = GemLiteLinearTriton(2, 
                         group_size=in_features, 
@@ -1339,11 +1346,12 @@ def warmup(
     `group_size` is only used for hqq quantization.
     """
 
-    if(hasattr(processor, "from_hqqlinear")):
+    uses_hqq = hasattr(processor, "from_hqqlinear") and not hasattr(processor, "from_linear")
+    if uses_hqq:
         try:
             from hqq.core.quantize import HQQLinear, BaseQuantizeConfig
-        except ImportException:
-            print("This processor requires the `hqq` package. Install it via `pip install hqq`.")
+        except ImportError:
+            raise ImportError("This processor requires the `hqq` package. Install it via `pip install hqq`.")
     else:
         class _NoHQQ: pass
         HQQLinear = _NoHQQ
@@ -1362,7 +1370,7 @@ def warmup(
             device=device,
         )
 
-        if(hasattr(processor, 'from_hqqlinear')):
+        if uses_hqq:
             W_nbits        = processor.W_nbits
             quant_config   = BaseQuantizeConfig(nbits=W_nbits, group_size=group_size, axis=1)
             linear         = HQQLinear(linear, quant_config=quant_config, compute_dtype=dtype, device=device)

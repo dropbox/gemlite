@@ -60,7 +60,8 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         num_warps     = config.num_warps
 
         #Constraints: BLOCK_SIZE_K <= group_size -> load_scales_as_block is always False for gemvs
-        block_size_k = min(block_size_k, g)
+        if g > 1:
+            block_size_k = min(block_size_k, g)
         block_size_k = next_power_of_2(block_size_k)
         block_size_n = next_power_of_2(block_size_n)
 
@@ -75,8 +76,9 @@ def kernel_config_pruner(configs, nargs, **kwargs):
                 continue
 
         #Since we load the scales / zeros once per split_k pass, we need this
-        while block_size_k >= 8 and (block_size_k * split_k > g):
-           block_size_k //= 2
+        if g > 1:
+            while block_size_k >= 8 and (block_size_k * split_k > g):
+               block_size_k //= 2
         block_size_k = max(block_size_k, 8)
 
         # if(not (block_size_k * split_k <= g)):
@@ -164,8 +166,12 @@ def get_fast_autotune_config_nvidia():
 
 
 def get_default_config_nvidia():
-    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':16, 'A_load_order':0, 'dot_prod_mode':0}, num_warps=1, num_stages=1)
-    return [config]
+    # Two identical configs ensure Triton runs kernel_config_pruner (skipped when len==1),
+    # which clamps BLOCK_SIZE_K to fit group_size (e.g. 8 for W4 g=16, 32 for W1 g=64) and deduplicates to 1 config.
+    return [
+        triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':32, 'A_load_order':0, 'dot_prod_mode':0}, num_warps=1, num_stages=1),
+        triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':32, 'A_load_order':0, 'dot_prod_mode':0}, num_warps=1, num_stages=1),
+    ]
 
 ########################################################################################################################################################################
 #AMD - Instinct MI300X
@@ -216,8 +222,10 @@ def get_fast_autotune_config_amd():
 
 
 def get_default_config_amd():
-    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':16, 'A_load_order':0, 'dot_prod_mode':0}, num_warps=1, num_stages=1)
-    return [config]
+    return [
+        triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':32, 'A_load_order':0, 'dot_prod_mode':0}, num_warps=1, num_stages=1),
+        triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':32, 'A_load_order':0, 'dot_prod_mode':0}, num_warps=1, num_stages=1),
+    ]
 ########################################################################################################################################################################
 
 if IS_HIP:
@@ -403,8 +411,13 @@ def gemv_INT_revsplitK_kernel(
     if(dump_b_val > 0): b = b.to(tl.float32) * dump_b_val
     if channel_scale_mode == 5:
         k_m_bq2 = ((pid_k + 1) * BLOCK_SIZE_K) // block_quant_size
-        scales_b2 = tl.load(scales_ptr + k_m_bq2 * stride_meta_g + n_m_bq * stride_meta_n, eviction_policy=meta_evict_policy)
-        scales_a2 = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq2 * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
+        if EVEN_K:
+            scales_b2 = tl.load(scales_ptr + k_m_bq2 * stride_meta_g + n_m_bq * stride_meta_n, eviction_policy=meta_evict_policy)
+            scales_a2 = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq2 * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
+        else:
+            valid_k2 = k_m_bq2 < tl.cdiv(K, block_quant_size)
+            scales_b2 = tl.load(scales_ptr + k_m_bq2 * stride_meta_g + n_m_bq * stride_meta_n, mask=valid_k2, other=0.0, eviction_policy=meta_evict_policy)
+            scales_a2 = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq2 * stride_meta_a_g, mask=(offs_am < M) & valid_k2, other=0.0, eviction_policy=meta_evict_policy)
         acc += tl.sum(a.to(acc_dtype) * b.to(acc_dtype), axis=0, keep_dims=True).to(tl.float32) * scales_a2[:, None] * scales_b2
     else:
         if(dot_prod_mode == 0):

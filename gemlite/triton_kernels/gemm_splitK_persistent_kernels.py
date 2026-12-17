@@ -70,7 +70,8 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         if(m >= 32): split_k = min(split_k, 8)
 
         #Constraint: BLOCK_SIZE_K >= group_size
-        block_size_k = min(block_size_k, g)
+        if g > 1:
+            block_size_k = min(block_size_k, g)
         block_size_k = next_power_of_2(block_size_k)
         block_size_n = next_power_of_2(block_size_n)
 

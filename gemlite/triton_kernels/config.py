@@ -47,6 +47,35 @@ def reload_all_modules():
 	imp.reload(gemv_splitK_kernels)
 	imp.reload(gemv_revsplitK_kernels)
 
+	# Refresh package-level and core kernel mappings so reloaded @triton.autotune objects are used
+	triton_pkg = sys.modules.get("gemlite.triton_kernels")
+	if triton_pkg is not None:
+		triton_pkg.gemm = gemm_kernels.gemm
+		triton_pkg.gemm_splitK = gemm_splitK_kernels.gemm_splitK
+		triton_pkg.gemm_splitK_persistent = gemm_splitK_persistent_kernels.gemm_splitK_persistent
+		triton_pkg.gemv = gemv_kernels.gemv
+		triton_pkg.gemv_splitK = gemv_splitK_kernels.gemv_splitK
+		triton_pkg.gemv_revsplitK = gemv_revsplitK_kernels.gemv_revsplitK
+
+	core_mod = sys.modules.get("gemlite.core")
+	if core_mod is not None:
+		core_mod.gemv = gemv_kernels.gemv
+		core_mod.gemv_revsplitK = gemv_revsplitK_kernels.gemv_revsplitK
+		core_mod.gemv_splitK = gemv_splitK_kernels.gemv_splitK
+		core_mod.gemm_splitK = gemm_splitK_kernels.gemm_splitK
+		core_mod.gemm = gemm_kernels.gemm
+		core_mod.GEMLITE_TRITON_KERNELS[:] = [
+			gemv_kernels.gemv,
+			gemv_revsplitK_kernels.gemv_revsplitK,
+			gemv_splitK_kernels.gemv_splitK,
+			gemm_splitK_kernels.gemm_splitK,
+			gemm_kernels.gemm,
+		]
+		core_mod.GEMLITE_TRITON_MAPPING.clear()
+		core_mod.GEMLITE_TRITON_MAPPING.update(
+			{kernel.matmul_type: kernel for kernel in core_mod.GEMLITE_TRITON_KERNELS}
+		)
+
 def set_kernel_caching(enable: bool):
 	KERNEL_CACHE.ENABLE = enable
 

@@ -18,8 +18,8 @@ fp4_mapping = []
 for g_id in range(torch.cuda.device_count()):
     fp4_mapping.append(
         torch.tensor(
-            [0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12],
-            dtype=torch.int8,
+            [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
+            dtype=torch.float32,
             device="cuda:" + str(g_id),
         )
     )
@@ -66,7 +66,8 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         block_size_k = min(k, config.kwargs['BLOCK_SIZE_K'])
                 
         #Constraints: BLOCK_SIZE_K <= group_size -> load_scales_as_block is always False for gemvs
-        block_size_k = min(g, block_size_k) #Makes BLOCK_SIZE_K compatible with the group_size
+        if g > 1:
+            block_size_k = min(g, block_size_k) #Makes BLOCK_SIZE_K compatible with the group_size
         block_size_k = next_power_of_2(block_size_k)
         block_size_n = next_power_of_2(block_size_n)
 
@@ -161,8 +162,12 @@ def get_fast_autotune_config_nvidia():
 
 
 def get_default_config_nvidia():
-    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':64, 'BLOCK_SIZE_K':32, 'A_load_order':0, 'dot_prod_mode':0, 'NUM_STAGES':1}, num_warps=1, num_stages=1)
-    return [config]
+    # Two identical configs ensure Triton runs kernel_config_pruner (skipped when len==1),
+    # clamping BLOCK_SIZE_K to 16 for group_size=16 while keeping 32 (and EVEN_K/EVEN_N) for group_size>=32.
+    return [
+        triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':64, 'BLOCK_SIZE_K':32, 'A_load_order':0, 'dot_prod_mode':0, 'NUM_STAGES':1}, num_warps=1, num_stages=1),
+        triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':64, 'BLOCK_SIZE_K':32, 'A_load_order':0, 'dot_prod_mode':0, 'NUM_STAGES':1}, num_warps=1, num_stages=1),
+    ]
 
 ########################################################################################################################################################################
 #AMD - Instinct MI300X
@@ -295,6 +300,7 @@ def gemv_INT_kernel(
     EVEN_K: tl.constexpr = False,
     EVEN_N: tl.constexpr = False,
     block_quant_size: tl.constexpr = BLOCK_QUANT_SIZE,
+    meta_scale_norm_ptr = None,
 ):
     """
     GEMV for C = matmul(A, dequantize(B, scales, zeros)). This is optimized for M==1
@@ -486,6 +492,7 @@ def gemv_MX_kernel(
     load_scales_as_block: tl.constexpr = False,
     EVEN_K: tl.constexpr = False,
     EVEN_N: tl.constexpr = False,
+    meta_scale_norm_ptr = None,
 ):
     """
     GEMV for C = matmul(A, dequantize(B, scales, zeros)). This is optimized for M==1
@@ -526,7 +533,7 @@ def gemv_MX_kernel(
     a_mask = ((offs_am[:, None] < M) & (offs_ak[None, :] < (K // elements_per_sample_a))) 
     b_mask = ((offs_bk[:, None] < (K // elements_per_sample)) & (offs_bn[None, :] < N))
 
-    if(W_nbits == 4): #mxpf4 mapping
+    if(elements_per_sample == 2 or elements_per_sample_a == 2): #mxfp4/nvfp4 mapping
         mapping = tl.load(mapping_ptr + tl.arange(0, 16), eviction_policy='evict_last')[None, :].broadcast_to((BLOCK_SIZE_K, 16))
 
     ###################################################################
@@ -543,23 +550,23 @@ def gemv_MX_kernel(
     k_m = (pid_k * (BLOCK_SIZE_K / group_size)).to(tl.int32)
     #B scales
     scales_b_ptrs = scales_ptr + k_m * stride_meta_g + offs_bn[None, :] * stride_meta_n
-    scales_b = tl.load(scales_b_ptrs, eviction_policy=meta_evict_policy)
+    scales_b = load_ptr(scales_b_ptrs, offs_bn[None, :] < N, meta_evict_policy, not EVEN_N)
     if(scales_ptr.dtype.element_ty == tl.uint8):
-        scales_b = (tl.exp2(scales_b.to(tl.float32) - 127) * 0.50)
+        scales_b = tl.exp2(scales_b.to(tl.float32) - 127)
     scales_b = scales_b.to(acc_dtype)
 
     #A scales
     if(channel_scale_mode == 4):
         scales_a_ptrs = scales_a_ptr + k_m * stride_meta_a_g + offs_am[None, :] * stride_meta_a_m
-        scales_a = tl.load(scales_a_ptrs, eviction_policy=meta_evict_policy)
+        scales_a = tl.load(scales_a_ptrs, mask=offs_am[None, :] < M, other=0.0, eviction_policy=meta_evict_policy)
         if(scales_a_ptr.dtype.element_ty == tl.uint8):
-            scales_a = (tl.exp2(scales_a.to(tl.float32) - 127) * 0.50)
+            scales_a = tl.exp2(scales_a.to(tl.float32) - 127)
         scales_a = scales_a.to(acc_dtype)
 
     if(channel_scale_mode == 2):
-        scales_a = tl.load(scales_a_ptr + offs_am, mask=offs_am < M, other=1, eviction_policy=meta_evict_policy) #Scalar
+        scales_a = tl.load(scales_a_ptr + offs_am * stride_meta_a_m, mask=offs_am < M, other=1.0, eviction_policy=meta_evict_policy) #Scalar
         if(scales_a_ptr.dtype.element_ty == tl.uint8):
-            scales_a = (tl.exp2(scales_a.to(tl.float32) - 127) * 0.50)
+            scales_a = tl.exp2(scales_a.to(tl.float32) - 127)
         scales_a = scales_a.to(acc_dtype)
 
     if(A_load_order == 2):
@@ -592,6 +599,10 @@ def gemv_MX_kernel(
     if(dot_prod_mode == 1):
         acc = tl.sum(a * b.to(a.dtype), axis=0, keep_dims=True) 
 
+    if group_size == 16:
+        _meta_scale_norm = tl.load(meta_scale_norm_ptr, eviction_policy='evict_last')
+        acc = acc.to(tl.float32) * _meta_scale_norm
+
     ####################################################################
     #Output: tl.atomic_add only supports 1D fp16 arrays, bfp16 would crash 
     offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
@@ -604,7 +615,6 @@ def gemv_MX_kernel(
         mask = (offs_cn[None, :] < N)
         tl.atomic_add(c_ptrs, acc, mask=mask, sem=atomic_mode)
 
-#TODO: gemv not generating correct reuslts with mxfp dtypes use except for A16W4.
 def gemv_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x: Tensor,
                                          W_nbits: int, group_size: int, unpack_mask: int, elements_per_sample: int, 
                                          input_dtype: int, output_dtype: int, acc_dtype: int, meta_dtype:int,  
@@ -613,7 +623,7 @@ def gemv_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x
                                          ) -> Tensor:
     
 
-    M, K, N = x.shape[0], x.shape[1], W_q.shape[1]
+    M, K, N = x.shape[0], W_q.shape[0] * elements_per_sample, W_q.shape[1]
     #assert K == W_q.shape[0] * elements_per_sample, "Invalid Input Shapes"
 
     native_atomic = (output_dtype in [DType.FP16.value, DType.FP32.value]) or gpu_supports_bfloat16_atomicadd()
@@ -664,9 +674,10 @@ def gemv_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x
 
     if(is_mx_dtype(input_dtype)):
         gemv_kernel = gemv_MX_kernel
+        if scales.ndim == 5:
+            K_S = K // group_size
+            scales = scales.reshape(N // 128, K_S // 4, 32, 4, 4).permute(0, 3, 2, 1, 4).reshape(N, K_S)
         scales = scales.T
-        if(scales_x is not None):
-            scales_x = scales_x.T
     else:
         gemv_kernel = gemv_INT_kernel
 
@@ -691,8 +702,9 @@ def gemv_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x
         channel_scale_mode = channel_scale_mode,
         W_group_mode       = W_group_mode,
         zero_is_scalar     = zeros.numel() == 1,
-        data_contiguous    = data_contiguous,
-        dump_b_val         = 0.001 if(W_group_mode in [0, 1] and acc_dtype == tl.float16 and W_nbits == 8) else 0, #Warning: Only use with INT8
+        data_contiguous     = data_contiguous,
+        dump_b_val          = 0.001 if(W_group_mode in [0, 1] and acc_dtype == tl.float16 and W_nbits == 8) else 0, #Warning: Only use with INT8
+        meta_scale_norm_ptr = meta_scale if isinstance(meta_scale, Tensor) else None,
     )
 
     if(not native_atomic):

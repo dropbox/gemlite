@@ -99,7 +99,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
                 while (block_size_k // g) % 4 != 0:
                     block_size_k *= 2
         else:
-            block_size_k = max(min(block_size_k, g), 32) #tl.dot minimum K
+            block_size_k = max(min(block_size_k, g) if g > 1 else block_size_k, 32) #tl.dot minimum K
 
         block_size_k = next_power_of_2(block_size_k)
         block_size_n = next_power_of_2(block_size_n)
@@ -435,8 +435,11 @@ def gemm_splitK_INT_kernel(
         
         #Meta-data loading policy
         if(W_group_mode > 0):
-            k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32)
-            meta_mask = (offs_bn[None, :] < N) & (k_m < K // group_size)
+            if (group_size > 1) and (group_size < BLOCK_SIZE_K):
+                k_m = offs_bk[:, None] // group_size
+            else:
+                k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32)
+            meta_mask = (offs_bn[None, :] < N) & (k_m < (K // group_size))
 
         if(W_group_mode >= 2): #[2, 3, 4]
             scales = load_ptr(scales_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, not (EVEN_N and EVEN_K))
@@ -464,8 +467,13 @@ def gemm_splitK_INT_kernel(
         if channel_scale_mode == 5:
             #INT Block-quant:
             k_m = ((k * SPLIT_K + pid_k) * BLOCK_SIZE_K) // block_quant_size
-            scales_a = tl.load(scales_a_ptrs + k_m * stride_meta_a_g,  mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
-            scales_b = tl.load(scales_b_base_ptr + k_m * stride_meta_g, eviction_policy=meta_evict_policy)
+            if EVEN_K:
+                scales_a = tl.load(scales_a_ptrs + k_m * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
+                scales_b = tl.load(scales_b_base_ptr + k_m * stride_meta_g, eviction_policy=meta_evict_policy)
+            else:
+                valid_k = k_m < tl.cdiv(K, block_quant_size)
+                scales_a = tl.load(scales_a_ptrs + k_m * stride_meta_a_g, mask=(offs_am < M) & valid_k, other=0.0, eviction_policy=meta_evict_policy)
+                scales_b = tl.load(scales_b_base_ptr + k_m * stride_meta_g, mask=valid_k, other=0.0, eviction_policy=meta_evict_policy)
             tmp = tl.dot(a, b.to(input_dtype), out_dtype=acc_dtype)
             acc += tmp * scales_a[:, None] * scales_b
         else:
@@ -708,8 +716,8 @@ def gemm_splitK_MX_kernel(
             scale_b_raw = tl.load_tensor_descriptor(scales_b_5d_desc, [0, pid_n * rep_n, (k * SPLIT_K + pid_k) * rep_k, 0, 0])
             scales_b = scale_b_raw.reshape(rep_n, rep_k, 32, 4, 4).trans(0, 3, 2, 1, 4).reshape(BLOCK_SIZE_N, BLOCK_SIZE_K_S)
         else:
-            scale_b_mask = ((offs_k_scales[None, :] + k_m) < (K // group_size))
-            scales_b = load_ptr(scales_b_ptrs + k_m * stride_meta_g, scale_b_mask, meta_evict_policy, not EVEN_K)
+            scale_b_mask = (offs_n_b_scales[:, None] < N) & ((offs_k_scales[None, :] + k_m) < (K // group_size))
+            scales_b = load_ptr(scales_b_ptrs + k_m * stride_meta_g, scale_b_mask, meta_evict_policy, not (EVEN_N and EVEN_K))
 
         if(channel_scale_mode == 4):
             scale_a_mask_m = (offs_am[:, None] < M) if not EVEN_M else True

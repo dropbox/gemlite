@@ -133,6 +133,8 @@ def set_ptx_fp4_pack(enabled: bool = True):
 # Auto-detect ptxas-blackwell version for hardware FP4 packing support
 def auto_detect_ptx_fp4_pack():
     #TRITON_PTXAS_BLACKWELL_PATH=/usr/local/cuda-13.0/bin/ptxas for example.
+    if not (torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 10):
+        return False
     try:
         from triton.knobs import nvidia
         major, minor = (int(x) for x in nvidia.ptxas_blackwell.version.split('.'))
@@ -220,7 +222,7 @@ def forward_functional(
     matmul_type: int = -1, #-1: auto, >=0: manual
 ) -> Tensor:
     
-    data_contiguous = bool(meta_args[1])
+    data_contiguous = bool(meta_args[-1])
     W_nbits = meta_args[1]
     out_features = tensor_args[0].shape[1]
 
@@ -635,11 +637,10 @@ class GemLiteLinearTriton(torch.nn.Module):
             if(contiguous is None): 
                 contiguous = False
 
-        # Pre-packed weights (already nibble-packed, shape [N, K//elements_per_sample])
-        if packed and W_q.dtype == torch.uint8:
-            if packing_bitwidth is None:
-                packing_bitwidth = 8 if is_mx_dtype(self.input_dtype) else GemLiteLinearTriton.PACKING_BITWIDTH
-            self.elements_per_sample = packing_bitwidth // self.W_nbits
+        # Pre-packed weights (already packed, shape [N, K//elements_per_sample])
+        if packed and W_q.dtype in [torch.uint8, torch.int16, torch.int32, torch.int64]:
+            actual_packing_bitwidth = W_q.element_size() * 8
+            self.elements_per_sample = actual_packing_bitwidth // self.W_nbits
             self.W_q = W_q.view(self.out_features, self.in_features // self.elements_per_sample).t()
 
             if contiguous is None:
@@ -871,31 +872,14 @@ class GemLiteLinearTriton(torch.nn.Module):
         except:
             config = {}
     
-        #Can't use GEMLITE_TRITON_MAPPING for some reason kernel.cache is empty
-        _GEMLITE_TRITON_MAPPING = {}
-        from .triton_kernels.gemv_kernels import gemv
-        _GEMLITE_TRITON_MAPPING['GEMV'] = gemv
-
-        from .triton_kernels.gemv_revsplitK_kernels import gemv_revsplitK
-        _GEMLITE_TRITON_MAPPING['GEMV_REVSPLITK'] = gemv_revsplitK
-
-        from .triton_kernels.gemv_splitK_kernels import gemv_splitK
-        _GEMLITE_TRITON_MAPPING['GEMV_SPLITK'] = gemv_splitK
-
-        from .triton_kernels.gemm_splitK_kernels import gemm_splitK
-        _GEMLITE_TRITON_MAPPING['GEMM_SPLITK'] = gemm_splitK
-
-        from .triton_kernels.gemm_kernels import gemm
-        _GEMLITE_TRITON_MAPPING['GEMM'] = gemm
-
-        for name in _GEMLITE_TRITON_MAPPING:
+        for name in GEMLITE_TRITON_MAPPING:
             if(name not in config): 
                 config[name] = {}
             
             if(name in GEMLITE_TRITON_CONFIG_CACHE):
                 config[name].update(GEMLITE_TRITON_CONFIG_CACHE[name])
 
-            for kernel in _GEMLITE_TRITON_MAPPING[name].kernel:
+            for kernel in GEMLITE_TRITON_MAPPING[name].kernel:
                 config[name].update(cache_kernel_config(kernel, 6)) #5: len(prune_keys)
 
         #Save combined cache

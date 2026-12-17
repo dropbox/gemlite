@@ -65,7 +65,8 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         dot_prod_mode = config.kwargs['dot_prod_mode']
         
         ##Constraints: BLOCK_SIZE_K <= group_size -> load_scales_as_block is always False for gemvs
-        block_size_k = min(block_size_k, g)
+        if g > 1:
+            block_size_k = min(block_size_k, g)
         block_size_k = next_power_of_2(block_size_k)
         block_size_n = next_power_of_2(block_size_n)
 
@@ -420,8 +421,13 @@ def gemv_INT_splitK_kernel(
             
         if channel_scale_mode == 5:
             k_m = ((k * SPLIT_K + pid_k) * BLOCK_SIZE_K) // block_quant_size
-            scales_a_bq = tl.load(scales_a_base_ptrs + k_m * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
-            scales_b_bq = tl.load(scales_b_base_ptr + k_m * stride_meta_g, eviction_policy=meta_evict_policy)
+            if EVEN_K:
+                scales_a_bq = tl.load(scales_a_base_ptrs + k_m * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
+                scales_b_bq = tl.load(scales_b_base_ptr + k_m * stride_meta_g, eviction_policy=meta_evict_policy)
+            else:
+                valid_k = k_m < tl.cdiv(K, block_quant_size)
+                scales_a_bq = tl.load(scales_a_base_ptrs + k_m * stride_meta_a_g, mask=(offs_am < M) & valid_k, other=0.0, eviction_policy=meta_evict_policy)
+                scales_b_bq = tl.load(scales_b_base_ptr + k_m * stride_meta_g, mask=valid_k, other=0.0, eviction_policy=meta_evict_policy)
             current_acc = current_acc * (scales_a_bq[:, None] * scales_b_bq)
         
         # Accumulate
