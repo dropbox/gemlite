@@ -86,8 +86,11 @@ def dequantize(
     if(elements_per_sample > 1):
         b = (b >> q_shift) & unpack_mask # int32 -> int32
 
+    if(W_group_mode == 0 and (elements_per_sample > 1 or b.dtype == tl.uint8)):
+        b = b.to(meta_dtype)
+
     if(W_group_mode == 1): #Shift
-        b = b.to(meta_dtype) - zeros 
+        b = b.to(meta_dtype) - zeros.to(meta_dtype)
 
     if(W_group_mode == 2):
         b = b.to(meta_dtype) * scales #Symmetric no shift (Grouped)
@@ -95,7 +98,10 @@ def dequantize(
     if(W_group_mode == 3): #Asymmetric / Symmetric with shift(Grouped - (b - zeros) * scales)
         #b = (b - zeros) * scales
         if(zero_is_scalar):
-            b = (b - zeros).to(meta_dtype) * scales
+            if(zeros.dtype.is_floating()):
+                b = (b.to(meta_dtype) - zeros.to(meta_dtype)) * scales
+            else:
+                b = (b - zeros).to(meta_dtype) * scales
         else:
             b = (b.to(meta_dtype) - zeros) * scales
 
@@ -159,8 +165,9 @@ def estimate_shared_memory_per_block(block_size_m, block_size_n, block_size_k, a
         output_smem = block_size_m * block_size_n * 2  # bf16 output via TMA store
         estimated_smem = max(loop_smem, output_smem)
     elif e > 1:
-        # INT packed: need packed B + dequantized B for MMA
-        b_smem = (block_size_k // e) * block_size_n * b_sizeof
+        # INT packed: need packed B + dequantized B for MMA.
+        # For 64-bit packed weights (b_sizeof == 8), Triton stages the full (BLOCK_K, BLOCK_N) int64 load tile in smem.
+        b_smem = (block_size_k * block_size_n * b_sizeof) if b_sizeof == 8 else ((block_size_k // e) * block_size_n * b_sizeof)
         b_smem += block_size_k * block_size_n * a_sizeof
         estimated_smem = int((a_smem + b_smem) * num_stages * 1.20)
     else:

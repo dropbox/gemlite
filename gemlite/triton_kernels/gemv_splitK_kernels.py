@@ -39,6 +39,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             config.pop('reg_dec_producer', None)
             config.pop('reg_inc_consumer', None)
 
+            if channel_scale_mode == 5:
+                config['BLOCK_SIZE_N'] = min(config['BLOCK_SIZE_N'], BLOCK_QUANT_SIZE)
+                config['BLOCK_SIZE_K'] = min(config['BLOCK_SIZE_K'], BLOCK_QUANT_SIZE)
+
             config['EVEN_M'] = (m % config['BLOCK_SIZE_M'] == 0)
             config['EVEN_K'] = (k % (config['BLOCK_SIZE_K'] * config['SPLIT_K']) == 0)
             config['EVEN_N'] = (n % config['BLOCK_SIZE_N'] == 0)
@@ -169,7 +173,8 @@ def get_fast_autotune_config_nvidia():
     return configs
 
 def get_default_config_nvidia():
-    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':2, 'BLOCK_SIZE_K':BLOCK_QUANT_SIZE, 'GROUP_SIZE_M':8, 'SPLIT_K': 1, 'A_load_order':1, 'dot_prod_mode':0}, num_warps=4, num_stages=2)
+    # Single config skips Triton benchmarking; BLOCK_SIZE_K=0 sentinel is resolved by @triton.heuristics.
+    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':2, 'BLOCK_SIZE_K':0, 'GROUP_SIZE_M':8, 'SPLIT_K': 1, 'A_load_order':1, 'dot_prod_mode':0}, num_warps=4, num_stages=2)
     return [config]
 
 ########################################################################################################################################################################
@@ -225,7 +230,7 @@ def get_fast_autotune_config_amd():
     return configs
 
 def get_default_config_amd():
-    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':2, 'BLOCK_SIZE_K':2048, 'GROUP_SIZE_M':8, 'SPLIT_K': 1, 
+    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':2, 'BLOCK_SIZE_K':0, 'GROUP_SIZE_M':8, 'SPLIT_K': 1,
                             'A_load_order':1, 'dot_prod_mode':0}, num_warps=2, num_stages=1)
 
     return [config]
@@ -248,13 +253,33 @@ elif(AUTOTUNE_SETTING == 'fast'):
 else:
     get_autotune_config = get_default_config
 
+def _default_gemv_splitk_bsk(args):
+    k, g, e = args['K'], args['group_size'], args['elements_per_sample']
+    bsk = max(2048 if IS_HIP else BLOCK_QUANT_SIZE, e)
+    while bsk > max(16, e) and bsk > k:
+        bsk //= 2
+    if g > 1:
+        while bsk > max(16, e) and bsk > g:
+            bsk //= 2
+    if args.get('channel_scale_mode', 0) == 5:
+        bsk = min(bsk, BLOCK_QUANT_SIZE)
+    return bsk
+
+def _maybe_heuristics(values):
+    return triton.heuristics(values) if len(get_autotune_config()) == 1 else (lambda fn: fn)
+
 @triton.autotune(
     configs=get_autotune_config(),
     key = KEYS,
     prune_configs_by = {'early_config_prune': lambda _c, _n, **_kw: list(kernel_config_pruner(_c, _n, **_kw))},
     use_cuda_graph = AUTOTUNE.USE_CUDA_GRAPH,
 )
-
+@_maybe_heuristics({
+    'BLOCK_SIZE_K': _default_gemv_splitk_bsk,
+    'EVEN_M': lambda args: args['M'] % args['BLOCK_SIZE_M'] == 0,
+    'EVEN_N': lambda args: args['N'] % args['BLOCK_SIZE_N'] == 0,
+    'EVEN_K': lambda args: args['K'] % (args['BLOCK_SIZE_K'] * args['SPLIT_K']) == 0,
+})
 @triton.jit
 def gemv_INT_splitK_kernel(
     a_ptr, b_ptr, c_ptr,
@@ -387,7 +412,7 @@ def gemv_INT_splitK_kernel(
             a = load_ptr(a_ptrs, a_mask, a_evict, not (EVEN_M and EVEN_K)) 
 
         if(W_group_mode > 0):
-            k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32)
+            k_m = 0 if group_size == 1 else ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32)
             meta_mask = (offs_bn[None, :] < N) & (k_m < K // group_size)
 
         if(W_group_mode >= 2): #[2, 3, 4]

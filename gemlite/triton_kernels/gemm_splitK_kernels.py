@@ -99,7 +99,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
                 while (block_size_k // g) % 4 != 0:
                     block_size_k *= 2
         else:
-            block_size_k = max(min(block_size_k, g) if g > 1 else block_size_k, 32) #tl.dot minimum K
+            block_size_k = max(min(block_size_k, g) if g > 1 else block_size_k, max(32, e)) #tl.dot minimum K and packing width
 
         block_size_k = next_power_of_2(block_size_k)
         block_size_n = next_power_of_2(block_size_n)
@@ -435,7 +435,9 @@ def gemm_splitK_INT_kernel(
         
         #Meta-data loading policy
         if(W_group_mode > 0):
-            if (group_size > 1) and (group_size < BLOCK_SIZE_K):
+            if group_size == 1:
+                k_m = 0
+            elif group_size < BLOCK_SIZE_K:
                 k_m = offs_bk[:, None] // group_size
             else:
                 k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32)

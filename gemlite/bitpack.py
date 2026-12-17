@@ -14,6 +14,7 @@ def pack_weights_over_rows_torch(
     assert packing_bitwidth in [8, 16, 32, 64], "Unsuported bitpacking width"
     assert W_nbits in [8, 4, 2, 1], "Unsuported nbits"
     elements_per_sample = packing_bitwidth // W_nbits
+    assert W_q.shape[0] % elements_per_sample == 0, f"W_q.shape[0] ({W_q.shape[0]}) must be divisible by elements_per_sample ({elements_per_sample})"
 
     W_q     = W_q.to(torch.int32 if packing_bitwidth <= 32 else torch.int64)
     W_q_out = torch.zeros(
@@ -40,6 +41,7 @@ def pack_weights_over_cols_torch(
     assert packing_bitwidth in [8, 16, 32, 64], "Unsuported bitpacking width"
     assert W_nbits in [8, 4, 2, 1], "Unsuported nbits"
     elements_per_sample = packing_bitwidth // W_nbits
+    assert W_q.shape[1] % elements_per_sample == 0, f"W_q.shape[1] ({W_q.shape[1]}) must be divisible by elements_per_sample ({elements_per_sample})"
 
     W_q     = W_q.to(torch.int32 if packing_bitwidth <= 32 else torch.int64)
     W_q_out = torch.zeros(
@@ -117,6 +119,7 @@ def pack_weights_over_cols_triton(
     assert W_nbits in [8, 4, 2, 1], "Unsuported nbits"
     elements_per_sample = packing_bitwidth // W_nbits
     num_rows, num_input_cols = W_q.shape
+    assert num_input_cols % elements_per_sample == 0, f"W_q.shape[1] ({num_input_cols}) must be divisible by elements_per_sample ({elements_per_sample})"
     num_cols = num_input_cols // elements_per_sample
 
     dtype = PACKING_BITWIDTH_TO_TORCH_DTYPE[packing_bitwidth]
@@ -291,6 +294,7 @@ def pack_weights_over_rows_triton(
 
     elements_per_sample = packing_bitwidth // W_nbits
     num_input_rows, num_cols = W_q.shape
+    assert num_input_rows % elements_per_sample == 0, f"W_q.shape[0] ({num_input_rows}) must be divisible by elements_per_sample ({elements_per_sample})"
     num_rows = num_input_rows // elements_per_sample
 
     dtype = PACKING_BITWIDTH_TO_TORCH_DTYPE[packing_bitwidth]

@@ -2134,21 +2134,41 @@ def scale_activations_mxfp4_triton_v5(tensor: Tensor) -> Tuple[Tensor, Tensor]:
 
 
 ####################################################################################################################
-# Pre-allocated per-device buffers for dynamic NVFP4 meta_scale computation.
-# Eagerly allocated at import time so they live outside CUDAGraph capture scope.
-_nvfp4_meta_scale_bufs = []  # meta_scale output (float32 scalar)
-_nvfp4_amax_bufs = []        # atomic max scratch (float32 scalar)
-_nvfp4_counter_bufs = []     # grid sync counter (int32 scalar)
+# Pre-allocated per-device pool of scratch buffers for dynamic NVFP4 meta_scale computation.
+# Eagerly allocated at import time so CUDA Graph capture NEVER emits cudaMemsetAsync / allocations,
+# while assigning distinct slots per CUDA stream (and per capture) so concurrent streams never race.
+_NVFP4_POOL_SIZE = 32
+_nvfp4_pool = {}         # device_index -> list of (meta_scale, amax, counter, state64)
+_nvfp4_stream_slot = {}  # (device_index, cuda_stream) -> slot index
+_nvfp4_next_slot = {}    # device_index -> next slot index to hand out
+
+def _alloc_nvfp4_bufs(device_index):
+    dev = f"cuda:{device_index}"
+    return (
+        torch.zeros(1, device=dev, dtype=torch.float32),
+        torch.zeros(1, device=dev, dtype=torch.float32),
+        torch.zeros(1, device=dev, dtype=torch.int32),
+        torch.zeros(1, device=dev, dtype=torch.int64),
+    )
 
 if torch.cuda.is_available():
     for _i in range(torch.cuda.device_count()):
-        _dev = f"cuda:{_i}"
-        _nvfp4_meta_scale_bufs.append(torch.zeros(1, device=_dev, dtype=torch.float32))
-        _nvfp4_amax_bufs.append(torch.zeros(1, device=_dev, dtype=torch.float32))
-        _nvfp4_counter_bufs.append(torch.zeros(2, device=_dev, dtype=torch.int32))
+        _nvfp4_pool[_i] = [_alloc_nvfp4_bufs(_i) for _ in range(_NVFP4_POOL_SIZE)]
+        _default_stream = torch.cuda.default_stream(_i).cuda_stream
+        _nvfp4_stream_slot[(_i, _default_stream)] = 0
+        _nvfp4_next_slot[_i] = 1
 
 def _get_nvfp4_bufs(device_index):
-    return _nvfp4_meta_scale_bufs[device_index], _nvfp4_amax_bufs[device_index], _nvfp4_counter_bufs[device_index]
+    stream_id = torch.cuda.current_stream(device_index).cuda_stream
+    key = (device_index, stream_id)
+    slot = _nvfp4_stream_slot.get(key)
+    if slot is not None:
+        return _nvfp4_pool[device_index][slot]
+    # Keep slot 0 reserved for the default stream; wrap non-default streams over 1.._NVFP4_POOL_SIZE-1
+    slot = 1 + ((_nvfp4_next_slot[device_index] - 1) % (_NVFP4_POOL_SIZE - 1))
+    _nvfp4_next_slot[device_index] += 1
+    _nvfp4_stream_slot[key] = slot
+    return _nvfp4_pool[device_index][slot]
 
 ####################################################################################################################
 # Fused persistent NVFP4 v6: Single-kernel amax + quantize
@@ -2167,7 +2187,8 @@ def scale_activations_nvfp4_fused_kernel_v6(
     GROUP_SIZE: tl.constexpr,
     meta_scales_ptr,  # output: computed meta_scale
     amax_ptr,         # scratch: atomic max accumulator
-    counter_ptr,      # scratch: grid sync counter
+    counter_ptr,      # scratch: grid sync arrival counter
+    state_ptr,        # scratch: 64-bit packed (epoch << 32 | meta_scale_bits)
     num_tiles_m, num_tiles_k,
     BLOCK_SIZE_M: tl.constexpr,
     BLOCK_SIZE_K: tl.constexpr,
@@ -2184,20 +2205,9 @@ def scale_activations_nvfp4_fused_kernel_v6(
     FLAT_M: tl.constexpr = BLOCK_SIZE_M * GROUPS_PER_BLOCK
     out_dtype: tl.constexpr = out_ptr.dtype.element_ty
 
-    # Load thresholds once (only needed in non-PTX path)
-    if not ptx_pack:
-        thr0 = tl.load(thr_pos_ptr + 0)
-        thr1 = tl.load(thr_pos_ptr + 1)
-        thr2 = tl.load(thr_pos_ptr + 2)
-        thr3 = tl.load(thr_pos_ptr + 3)
-        thr4 = tl.load(thr_pos_ptr + 4)
-        thr5 = tl.load(thr_pos_ptr + 5)
-        thr6 = tl.load(thr_pos_ptr + 6)
-
-    # Sample current barrier epoch before any CTA can arrive at the barrier
-    # (atomic_add with 0 lowers to a single-thread gpu-scope load per CTA, not an RMW).
-    epoch_ptr = counter_ptr + 1
-    my_epoch = tl.atomic_add(epoch_ptr, 0, sem='relaxed')
+    # Sample packed 64-bit (epoch << 32 | meta_scale_bits) before any CTA can arrive at the barrier.
+    # atomic_add with 0 lowers to a single-thread gpu-scope load per CTA (no RMW).
+    old_state = tl.atomic_add(state_ptr, 0, sem='relaxed')
 
     # ---- Phase 1: Compute amax across all tiles ----
     local_amax = tl.full((1,), value=0.0, dtype=tl.float32)
@@ -2218,23 +2228,36 @@ def scale_activations_nvfp4_fused_kernel_v6(
     # Atomic max to global; ordered before arrival by acq_rel on counter_ptr below
     tl.atomic_max(amax_ptr, tl.max(local_amax, axis=0), sem='relaxed')
 
-    # Grid barrier: acq_rel ensures our atomic_max is visible to the last block,
-    # and the last block sees all prior blocks' atomic_max updates.
+    # Grid barrier: acq_rel orders our atomic_max before arrival and lets the last block see all updates.
     old_count = tl.atomic_add(counter_ptr, 1, sem='acq_rel')
     if old_count == num_pids - 1:
         final_amax = tl.load(amax_ptr, cache_modifier='.cg')
         meta_scales = max_fp8 * 6.0 / tl.maximum(final_amax, eps)
         tl.store(meta_scales_ptr, meta_scales)
-        # Reset scratch for next call while all other CTAs wait on epoch_ptr
+        # Reset scratch for next call while all other CTAs spin on state_ptr
         tl.store(amax_ptr, 0.0)
         tl.store(counter_ptr, 0)
-        # Advance monotonic epoch with release semantics so all stores above are visible in L2
-        tl.atomic_add(epoch_ptr, 1, sem='release')
+        # Publish (next_epoch << 32 | meta_scale_bits) atomically in one 64-bit word:
+        # waiters read meta_scales directly from state_ptr, and meta_scales_ptr/amax_ptr/counter_ptr
+        # are only consumed by subsequent kernels on the same stream (implicit stream barrier).
+        ms_bits = meta_scales.to(tl.uint32, bitcast=True).to(tl.int64)
+        next_epoch = ((old_state >> 32) + 1) << 32
+        tl.atomic_xchg(state_ptr, next_epoch | ms_bits, sem='relaxed')
     else:
-        # Spin-wait with single-thread ld.global.gpu.acquire (synchronizes-with release above)
-        while tl.atomic_add(epoch_ptr, 0, sem='acquire') == my_epoch:
-            pass
-        meta_scales = tl.load(meta_scales_ptr)
+        cur_state = tl.atomic_add(state_ptr, 0, sem='relaxed')
+        while cur_state == old_state:
+            cur_state = tl.atomic_add(state_ptr, 0, sem='relaxed')
+        meta_scales = (cur_state & 0xFFFFFFFF).to(tl.uint32).to(tl.float32, bitcast=True)
+
+    # Load thresholds right before Phase 2 (avoids keeping 7 regs live across Phase 1 & barrier)
+    if not ptx_pack:
+        thr0 = tl.load(thr_pos_ptr + 0)
+        thr1 = tl.load(thr_pos_ptr + 1)
+        thr2 = tl.load(thr_pos_ptr + 2)
+        thr3 = tl.load(thr_pos_ptr + 3)
+        thr4 = tl.load(thr_pos_ptr + 4)
+        thr5 = tl.load(thr_pos_ptr + 5)
+        thr6 = tl.load(thr_pos_ptr + 6)
 
     # ---- Phase 2: Quantize using computed meta_scale ----
 
@@ -2451,7 +2474,7 @@ def scale_activations_nvfp4_triton_v5(tensor: torch.Tensor, meta_scale=None) -> 
 
     if meta_scale is None:
         # Fused path: single kernel computes amax + quantizes
-        meta_scale, amax_buf, counter_buf = _get_nvfp4_bufs(device_index)
+        meta_scale, amax_buf, counter_buf, state_buf = _get_nvfp4_bufs(device_index)
         BLOCK_M = 32 if M >= 32 else 16
         BLOCK_K = 256
         num_tiles_m = triton.cdiv(M_padded, BLOCK_M)
@@ -2470,6 +2493,7 @@ def scale_activations_nvfp4_triton_v5(tensor: torch.Tensor, meta_scale=None) -> 
             meta_scales_ptr=meta_scale,
             amax_ptr=amax_buf,
             counter_ptr=counter_buf,
+            state_ptr=state_buf,
             num_tiles_m=num_tiles_m,
             num_tiles_k=num_tiles_k,
             BLOCK_SIZE_M=BLOCK_M,

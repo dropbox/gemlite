@@ -53,6 +53,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             config.pop('reg_inc_consumer', None)
             config['NUM_STAGES'] = num_stages
 
+            if channel_scale_mode == 5:
+                config['BLOCK_SIZE_N'] = min(config['BLOCK_SIZE_N'], BLOCK_QUANT_SIZE)
+                config['BLOCK_SIZE_K'] = min(config['BLOCK_SIZE_K'], BLOCK_QUANT_SIZE)
+
             config['EVEN_K'] = (k % config['BLOCK_SIZE_K'] == 0)
             config['EVEN_N'] = (n % config['BLOCK_SIZE_N'] == 0)
 
@@ -81,9 +85,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             if block_size_n * block_size_k >= 65536:
                 continue
         
-        #Block size should be compatible with minimum-packing
-        if(block_size_k < e):
-            continue
+        #Note: gemv_INT_kernel has no K-loop (uses offs_bk // e directly), so block_size_k < e is valid.
              
         A_load_order  = config.kwargs['A_load_order']
         dot_prod_mode = config.kwargs['dot_prod_mode']
@@ -162,12 +164,9 @@ def get_fast_autotune_config_nvidia():
 
 
 def get_default_config_nvidia():
-    # Two identical configs ensure Triton runs kernel_config_pruner (skipped when len==1),
-    # clamping BLOCK_SIZE_K to 16 for group_size=16 while keeping 32 (and EVEN_K/EVEN_N) for group_size>=32.
-    return [
-        triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':64, 'BLOCK_SIZE_K':32, 'A_load_order':0, 'dot_prod_mode':0, 'NUM_STAGES':1}, num_warps=1, num_stages=1),
-        triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':64, 'BLOCK_SIZE_K':32, 'A_load_order':0, 'dot_prod_mode':0, 'NUM_STAGES':1}, num_warps=1, num_stages=1),
-    ]
+    # Single config skips Triton benchmarking; BLOCK_SIZE_K=0 sentinel is resolved by @triton.heuristics.
+    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':64, 'BLOCK_SIZE_K':0, 'A_load_order':0, 'dot_prod_mode':0, 'NUM_STAGES':1}, num_warps=1, num_stages=1)
+    return [config]
 
 ########################################################################################################################################################################
 #AMD - Instinct MI300X
@@ -218,7 +217,7 @@ def get_fast_autotune_config_amd():
 
 
 def get_default_config_amd():
-    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':16, 'A_load_order':0, 'dot_prod_mode':0, 'NUM_STAGES':1}, num_warps=1, num_stages=1)
+    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':0, 'A_load_order':0, 'dot_prod_mode':0, 'NUM_STAGES':1}, num_warps=1, num_stages=1)
     return [config]
 ########################################################################################################################################################################
 
@@ -239,6 +238,18 @@ elif(AUTOTUNE_SETTING == 'fast'):
 else:
     get_autotune_config = get_default_config
 
+def _default_gemv_bsk(args):
+    k, g = args['K'], args['group_size']
+    bsk = min(k, 16 if IS_HIP else 32)
+    if g > 1:
+        bsk = min(bsk, g)
+    if args.get('channel_scale_mode', 0) == 5:
+        bsk = min(bsk, BLOCK_QUANT_SIZE)
+    return bsk
+
+def _maybe_heuristics(values):
+    return triton.heuristics(values) if len(get_autotune_config()) == 1 else (lambda fn: fn)
+
 @triton.autotune(
     configs=get_autotune_config(),
     key = KEYS,
@@ -246,7 +257,11 @@ else:
     prune_configs_by = {'early_config_prune': lambda _c, _n, **_kw: list(kernel_config_pruner(_c, _n, **_kw))},
     use_cuda_graph = AUTOTUNE.USE_CUDA_GRAPH,
 )
-
+@_maybe_heuristics({
+    'BLOCK_SIZE_K': _default_gemv_bsk,
+    'EVEN_K': lambda args: args['K'] % args['BLOCK_SIZE_K'] == 0,
+    'EVEN_N': lambda args: args['N'] % args['BLOCK_SIZE_N'] == 0,
+})
 @triton.jit
 def gemv_INT_kernel(
     a_ptr, b_ptr, c_ptr,
@@ -352,7 +367,7 @@ def gemv_INT_kernel(
         a = load_ptr(a_ptrs, a_mask, a_evict, not (EVEN_K))
     
     if(W_group_mode > 0):
-        k_m = (pid_k * (BLOCK_SIZE_K / group_size)).to(tl.int32)
+        k_m = 0 if group_size == 1 else (pid_k * (BLOCK_SIZE_K / group_size)).to(tl.int32)
 
     if(W_group_mode >= 2): #[2, 3, 4]
         scales = load_ptr(scales_ptr + k_m * stride_meta_g + offs_bn[None, :] * stride_meta_n, offs_bn[None, :] < N, meta_evict_policy, not EVEN_N)
@@ -439,7 +454,11 @@ def gemv_INT_kernel(
     prune_configs_by = {'early_config_prune': lambda _c, _n, **_kw: list(kernel_config_pruner(_c, _n, **_kw))},
     use_cuda_graph = AUTOTUNE.USE_CUDA_GRAPH,
 )
-
+@_maybe_heuristics({
+    'BLOCK_SIZE_K': _default_gemv_bsk,
+    'EVEN_K': lambda args: args['K'] % args['BLOCK_SIZE_K'] == 0,
+    'EVEN_N': lambda args: args['N'] % args['BLOCK_SIZE_N'] == 0,
+})
 @triton.jit
 def gemv_MX_kernel(
     a_ptr, b_ptr, c_ptr,

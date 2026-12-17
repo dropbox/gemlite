@@ -178,8 +178,9 @@ def get_default_gemv(
     # (e.g. W1 g=32, W2 g=16 at 32-bit packing), route to GEMV which only needs BLOCK_SIZE_K <= group_size.
     if (
         group_size is not None
+        and group_size > 1
         and elements_per_sample is not None
-        and elements_per_sample <= group_size < 2 * elements_per_sample
+        and group_size < 2 * elements_per_sample
     ):
         return 'GEMV'
     return 'GEMV_REVSPLITK'
@@ -376,6 +377,12 @@ class GemLiteLinearTriton(torch.nn.Module):
         if(group_size is not None):
             if(group_size < 16):
                 raise NotImplementedError("Only group_size >= 16 is supported.")
+            is_power_of_2 = (group_size & (group_size - 1)) == 0
+            is_channelwise = (in_features is not None) and (group_size == in_features)
+            if not (is_power_of_2 or is_channelwise):
+                raise NotImplementedError(
+                    f"Only power-of-2 group_size (or None / in_features for channel-wise) is supported, got group_size={group_size}."
+                )
 
         group_size = 1 if (group_size is None) else group_size
 
@@ -588,7 +595,7 @@ class GemLiteLinearTriton(torch.nn.Module):
         self,
         W_q: Tensor,
         scales: Tensor,
-        zeros: Union[Tensor, int],
+        zeros: Union[Tensor, int, float],
         bias: Union[Tensor, None] = None,
         fma_mode: bool = True,
         contiguous: Union[int, None] = None,
@@ -703,12 +710,16 @@ class GemLiteLinearTriton(torch.nn.Module):
                 else: #W ~ (Wq - zeros) * scales
                     self.zeros = zeros.view((self.out_features, -1)).t()
                     self.W_group_mode = 3 
-            else: #Integer
-                self.zeros = int(zeros) 
+            else: #Scalar (int or float)
+                if isinstance(zeros, float) and not zeros.is_integer():
+                    zero_dtype = self.scales.dtype if (self.scales is not None) else self.compute_dtype
+                    self.zeros = torch.tensor(zeros, dtype=zero_dtype, device=self.device)
+                else:
+                    self.zeros = int(zeros)
                 if(self.scales is not None):
                     self.W_group_mode = 3 #Symmetric with shift
                 else:
-                    self.W_group_mode = 1 #Shift only with integer
+                    self.W_group_mode = 1 #Shift only with scalar
 
         assert self.W_group_mode > -1, "Invalid scales/zeros settings."
 
@@ -782,8 +793,12 @@ class GemLiteLinearTriton(torch.nn.Module):
                 self.scales = self.scales.T
             ################################
 
-        if(self.scales is not None):
+        if(self.scales is not None and self.scales.numel() > 0):
             self.meta_dtype = TORCH_TO_DTYPE[self.scales.dtype]
+        elif(self.zeros is not None and self.zeros.numel() > 0 and self.zeros.is_floating_point()):
+            self.meta_dtype = TORCH_TO_DTYPE[self.zeros.dtype]
+        elif(self.input_dtype in FP8_INT8_DTYPES):
+            self.meta_dtype = self.acc_dtype
 
         # Register schema entries as Parameters (slots were demoted at the top
         # of pack()). Plain Python values were assigned above; now formalize.

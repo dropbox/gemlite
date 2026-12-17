@@ -265,10 +265,10 @@ class A16Wn:  # 8/4/2-bit weight-only as grouped "INT" / 8/4-bit as MXFP type
 
         if(group_size == in_features and quant_type == "INT"):
             if(self.post_scale):
-                gemlite_linear.W_group_mode = 1
+                gemlite_linear.W_group_mode = 1 if (zeros is not None) else 0
                 gemlite_linear.channel_scale_mode = 1
             else:
-                gemlite_linear.W_group_mode = 3
+                gemlite_linear.W_group_mode = 3 if (zeros is not None) else 2
                 gemlite_linear.channel_scale_mode = 0
 
         return gemlite_linear
@@ -799,10 +799,10 @@ class A8Wn_HQQ_INT_dynamic(A16Wn):
 
         if(group_size == in_features):
             if(self.post_scale):
-                gemlite_linear.W_group_mode = 1
+                gemlite_linear.W_group_mode = 1 if (zeros is not None) else 0
                 gemlite_linear.channel_scale_mode = 3
             else:
-                gemlite_linear.W_group_mode = 3
+                gemlite_linear.W_group_mode = 3 if (zeros is not None) else 2
                 gemlite_linear.channel_scale_mode = 2
 
         return gemlite_linear
