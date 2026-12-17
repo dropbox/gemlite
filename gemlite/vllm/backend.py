@@ -73,7 +73,7 @@ from gemlite.triton_kernels.config import BLOCK_QUANT_SIZE
 from .common import load_cache
 from .schemes import (
     GemliteAwqLinearMethod, GemliteCTW4A4Fp4, GemliteCTW4A4Mxfp4,
-    GemliteCTW4A16Fp4, GemliteCTW4A16Mxfp4, GemliteCTW8A8Fp8,
+    GemliteCTW4A8Mxfp4, GemliteCTW4A16Fp4, GemliteCTW4A16Mxfp4, GemliteCTW8A8Fp8,
     GemliteCTW8A16Fp8,
     GemliteCTW8A8Int8, GemliteCTWNA16Int,
     GemliteFp8BlockLinearMethod, GemliteFp8PerTensorLinearMethod,
@@ -125,6 +125,7 @@ SUPPORTED = {
     "A16W8_INT8",           # INT8 weight-only
     "A8W8_INT8_DYNAMIC",    # INT8 dynamic
     "A4W4_NVFP_DYNAMIC",    # NVFP4 (ModelOpt + compressed-tensors)
+    "A8W4_MXFP_DYNAMIC",    # MXFP4 weights + dynamic MXFP8 activations
     "A4W4_MXFP_DYNAMIC",    # MXFP4 dynamic
     "A16W4_MXFP",           # MXFP4 weight-only
     "A16W2_HQQ_INT",        # GGUF Q2_K int2 weight-only
@@ -201,6 +202,22 @@ class GemliteCompressedTensorsConfig(CompressedTensorsConfig):
         if self._is_nvfp4_format(weight_quant) and input_quant is None:
             if _ENABLED & {"A16W4_MXFP", "A4W4_NVFP_DYNAMIC"}:
                 return GemliteCTW4A16Fp4()
+        is_mxfp4_w4a8 = (
+            hasattr(self, "_is_mxfp4_w4a8_fp8")
+            and self._is_mxfp4_w4a8_fp8(weight_quant, input_quant)
+        ) or (
+            self._is_mxfp4(weight_quant)
+            and input_quant is not None
+            and getattr(input_quant, "num_bits", None) == 8
+            and str(getattr(input_quant, "type", "")).lower().endswith("float")
+        )
+        if is_mxfp4_w4a8:
+            if "A8W4_MXFP_DYNAMIC" in _ENABLED:
+                return GemliteCTW4A8Mxfp4()
+            if "A4W4_MXFP_DYNAMIC" in _ENABLED:
+                return GemliteCTW4A4Mxfp4()
+            if "A16W4_MXFP" in _ENABLED:
+                return GemliteCTW4A16Mxfp4()
         if self._is_mxfp4(weight_quant):
             if "A4W4_MXFP_DYNAMIC" in _ENABLED:
                 return GemliteCTW4A4Mxfp4()
@@ -444,7 +461,7 @@ def _build_overrides() -> dict[str, type]:
         o["modelopt_fp4"] = GemliteModelOptNvFp4Config
     if _ENABLED & {"A8W8_FP8_DYNAMIC", "A8W8_INT8_DYNAMIC",
                    "A16W8_FP8", "A16W8_INT8",
-                   "A4W4_NVFP_DYNAMIC", "A4W4_MXFP_DYNAMIC",
+                   "A4W4_NVFP_DYNAMIC", "A8W4_MXFP_DYNAMIC", "A4W4_MXFP_DYNAMIC",
                    "A16W4_MXFP", "A16W4_HQQ_INT", "A16W8_HQQ_INT"}:
         o["compressed-tensors"] = GemliteCompressedTensorsConfig
     if _ENABLED & {"A16W4_HQQ_INT", "A16W8_HQQ_INT"}:

@@ -10,7 +10,7 @@ import logging
 import torch
 
 from gemlite.helper import (
-    A4W4_MXFP_dynamic, A4W4_NVFP_dynamic, A8W8_fp8_dynamic,
+    A4W4_MXFP_dynamic, A4W4_NVFP_dynamic, A8W4_MXFP_dynamic, A8W8_fp8_dynamic,
     A8W8_int8_dynamic,
     A16W2_HQQ_INT, A16W4_HQQ_INT, A16W4_MXFP, A16W4_NVFP,
     A16W8_HQQ_INT, A16W8_INT8, A16W8_FP8,
@@ -117,6 +117,9 @@ def _resolve_group_size(cfg, K: int) -> int:
 def _attach(layer, gl, cleanup):
     """Set gemlite_linear, drop the stock tensors, empty cache, save autotune."""
     layer.gemlite_linear = gl
+    layer.requires_unquantized_input = True
+    if hasattr(layer, "_input_quant_key"):
+        layer._input_quant_key = None
     clear_layer_attrs(layer, cleanup)
     torch.cuda.empty_cache()
     save_cache()
@@ -555,6 +558,20 @@ class GemliteCTW4A16Fp4(GemliteCTApplyMixin, _CompressedTensorsW4A16Fp4Base):
             meta_scale=_scalar_max_fp32(wg) if wg is not None else None,
         )
         _attach(layer, gl, ("weight_packed", "weight_scale", "weight_global_scale"))
+
+
+class GemliteCTW4A8Mxfp4(GemliteCTApplyMixin, _CompressedTensorsMxfp4Base):
+    """W4A8 MXFP4 weights with dynamic MXFP8 activations."""
+
+    def process_weights_after_loading(self, layer) -> None:
+        w = layer.weight_packed.data
+        gl = A8W4_MXFP_dynamic(
+            device=w.device, dtype=_pick_dtype(layer, attr="params_dtype"),
+            post_scale=False,
+        ).from_packed_weights(
+            weight_packed=w, scales=_mxfp4_scales(layer), bias=None,
+        )
+        _attach(layer, gl, ("weight_packed", "weight_scale"))
 
 
 class GemliteCTW4A4Mxfp4(GemliteCTApplyMixin, _CompressedTensorsMxfp4Base):

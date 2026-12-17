@@ -96,7 +96,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
                 while (block_size_k // g) % 4 != 0:
                     block_size_k *= 2
         else:
-            block_size_k = max(min(block_size_k, g), 32) #tl.dot minimum K
+            block_size_k = max(min(block_size_k, g) if g > 1 else block_size_k, max(32, e)) #tl.dot minimum K and packing width
 
         #INT Block-quant (mode==5): single fp32 scale per BxB block, so BLOCK_SIZE_{M,N,K} must be <=BLOCK_QUANT_SIZE
         if channel_scale_mode == 5:
@@ -414,10 +414,21 @@ def gemm_INT_kernel(
         
         #Meta-data loading policy
         if(W_group_mode > 0):
-            k_m = (k * stride_mul).to(tl.int32) 
+            if group_size == 1:
+                k_m = 0
+                meta_mask = offs_bn[None, :] < N
+                apply_meta_mask: tl.constexpr = not EVEN_N
+            elif group_size < BLOCK_SIZE_K:
+                k_m = offs_bk[:, None] // group_size
+                meta_mask = (offs_bn[None, :] < N) & (k_m < (K // group_size))
+                apply_meta_mask: tl.constexpr = not (EVEN_N and EVEN_K)
+            else:
+                k_m = (k * stride_mul).to(tl.int32)
+                meta_mask = offs_bn[None, :] < N
+                apply_meta_mask: tl.constexpr = not EVEN_N
 
         if(W_group_mode >= 2): #[2, 3, 4]
-            scales = load_ptr(scales_ptrs + k_m * stride_meta_g, offs_bn[None, :] < N, meta_evict_policy, not EVEN_N)
+            scales = load_ptr(scales_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, apply_meta_mask)
         else:
             scales = None
 
@@ -425,7 +436,7 @@ def gemm_INT_kernel(
             if(zero_is_scalar):
                 zeros = zero_scalar
             else:
-                zeros = load_ptr(zeros_ptrs  + k_m * stride_meta_g, offs_bn[None, :] < N, meta_evict_policy, not EVEN_N)
+                zeros = load_ptr(zeros_ptrs  + k_m * stride_meta_g, meta_mask, meta_evict_policy, apply_meta_mask)
         else:
             zeros = None
         
@@ -601,7 +612,7 @@ def gemm_MX_kernel(
     else:
         offs_bn_load = offs_bn
     b_ptrs = b_ptr + offs_bk[:, None] * stride_bk + offs_bn_load[None, :] * stride_bn
-    b_mask = ((offs_bk[:, None] < K) & (offs_bn[None, :] < N))
+    b_mask = ((offs_bk[:, None] < (K // elements_per_sample)) & (offs_bn[None, :] < N))
 
     #Scales
     stride_mul: tl.constexpr = BLOCK_SIZE_K / group_size
@@ -681,8 +692,8 @@ def gemm_MX_kernel(
             scale_b_raw = tl.load_tensor_descriptor(scales_b_5d_desc, [0, pid_n * rep_n, k * rep_k, 0, 0])
             scales_b = scale_b_raw.reshape(rep_n, rep_k, 32, 4, 4).trans(0, 3, 2, 1, 4).reshape(BLOCK_SIZE_N, BLOCK_SIZE_K_S)
         else:
-            scale_b_mask = ((offs_k_scales[None, :] + k_m) < (K // group_size))
-            scales_b = load_ptr(scales_b_ptrs + k_m * stride_meta_g, scale_b_mask, meta_evict_policy, not EVEN_K)
+            scale_b_mask = (offs_n_b_scales[:, None] < N) & ((offs_k_scales[None, :] + k_m) < (K // group_size))
+            scales_b = load_ptr(scales_b_ptrs + k_m * stride_meta_g, scale_b_mask, meta_evict_policy, not (EVEN_N and EVEN_K))
         
         if(channel_scale_mode == 4):
             scale_a_mask_m = (offs_am[:, None] < M) if not EVEN_M else True
@@ -702,18 +713,18 @@ def gemm_MX_kernel(
         if not use_tma:
             a_ptrs += BLOCK_SIZE_K_A * stride_ak
             b_ptrs += BLOCK_SIZE_K_B * stride_bk     
-            offs_ak += BLOCK_SIZE_K
-            offs_bk += BLOCK_SIZE_K
+            offs_ak += BLOCK_SIZE_K_A
+            offs_bk += BLOCK_SIZE_K_B
 
             if not EVEN_K:
                 if EVEN_M:
-                    a_mask = tl.broadcast_to((offs_ak[None, :] < K), [BLOCK_SIZE_M, BLOCK_SIZE_K_A])
+                    a_mask = tl.broadcast_to((offs_ak[None, :] < (K // elements_per_sample_a)), [BLOCK_SIZE_M, BLOCK_SIZE_K_A])
                 else:
-                    a_mask = ((offs_am[:, None] < M) & (offs_ak[None, :] < K))
+                    a_mask = ((offs_am[:, None] < M) & (offs_ak[None, :] < (K // elements_per_sample_a)))
                 if EVEN_N:
-                    b_mask = tl.broadcast_to((offs_bk[:, None] < K), [BLOCK_SIZE_K_B, BLOCK_SIZE_N])
+                    b_mask = tl.broadcast_to((offs_bk[:, None] < (K // elements_per_sample)), [BLOCK_SIZE_K_B, BLOCK_SIZE_N])
                 else:
-                    b_mask = ((offs_bk[:, None] < K) & (offs_bn[None, :] < N))
+                    b_mask = ((offs_bk[:, None] < (K // elements_per_sample)) & (offs_bn[None, :] < N))
 
     #NVFP4 meta-scale
     if(group_size == 16):

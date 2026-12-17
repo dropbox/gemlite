@@ -385,7 +385,7 @@ class TestGemLiteLinearTriton(unittest.TestCase):
         self.assertEqual(get_default_gemv(2, False, 16, 16), "GEMV")
         self.assertEqual(get_default_gemv(4, False, 64, 8), "GEMV_REVSPLITK")
 
-        cases = ((1, 32), (2, 16)) if _autotune else ((1, 32),)
+        cases = ((1, 32), (2, 16))
         for nbits, group_size in cases:
             for k in (128, 256):
                 for dtype in (torch.float16, torch.bfloat16):

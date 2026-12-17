@@ -82,6 +82,9 @@ class GemliteLinearMethod(GemliteApplyMixin, LinearMethodBase):
 
     def _finalize(self, layer, gl) -> None:
         layer.gemlite_linear = gl
+        layer.requires_unquantized_input = True
+        if hasattr(layer, "_input_quant_key"):
+            layer._input_quant_key = None
         torch.cuda.empty_cache()
         save_cache()
 

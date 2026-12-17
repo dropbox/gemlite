@@ -42,6 +42,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             config.pop('reg_dec_producer', None)
             config.pop('reg_inc_consumer', None)
 
+            if channel_scale_mode == 5:
+                config['BLOCK_SIZE_N'] = min(config['BLOCK_SIZE_N'], BLOCK_QUANT_SIZE)
+                config['BLOCK_SIZE_K'] = min(config['BLOCK_SIZE_K'], BLOCK_QUANT_SIZE)
+
             config['EVEN_K'] = (k % (config['BLOCK_SIZE_K'] * split_k) == 0)
             config['EVEN_N'] = (n % config['BLOCK_SIZE_N'] == 0)
 
@@ -60,7 +64,8 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         num_warps     = config.num_warps
 
         #Constraints: BLOCK_SIZE_K <= group_size -> load_scales_as_block is always False for gemvs
-        block_size_k = min(block_size_k, g)
+        if g > 1:
+            block_size_k = min(block_size_k, g)
         block_size_k = next_power_of_2(block_size_k)
         block_size_n = next_power_of_2(block_size_n)
 
@@ -75,8 +80,9 @@ def kernel_config_pruner(configs, nargs, **kwargs):
                 continue
 
         #Since we load the scales / zeros once per split_k pass, we need this
-        while block_size_k >= 8 and (block_size_k * split_k > g):
-           block_size_k //= 2
+        if g > 1:
+            while block_size_k >= 8 and (block_size_k * split_k > g):
+               block_size_k //= 2
         block_size_k = max(block_size_k, 8)
 
         # if(not (block_size_k * split_k <= g)):
@@ -164,7 +170,8 @@ def get_fast_autotune_config_nvidia():
 
 
 def get_default_config_nvidia():
-    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':16, 'A_load_order':0, 'dot_prod_mode':0}, num_warps=1, num_stages=1)
+    # Single config skips Triton benchmarking; BLOCK_SIZE_K=0 sentinel is resolved by @triton.heuristics.
+    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':0, 'A_load_order':0, 'dot_prod_mode':0}, num_warps=1, num_stages=1)
     return [config]
 
 ########################################################################################################################################################################
@@ -216,7 +223,7 @@ def get_fast_autotune_config_amd():
 
 
 def get_default_config_amd():
-    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':16, 'A_load_order':0, 'dot_prod_mode':0}, num_warps=1, num_stages=1)
+    config = triton.Config({'BLOCK_SIZE_M':1, 'BLOCK_SIZE_N':32, 'BLOCK_SIZE_K':0, 'A_load_order':0, 'dot_prod_mode':0}, num_warps=1, num_stages=1)
     return [config]
 ########################################################################################################################################################################
 
@@ -237,6 +244,21 @@ elif(AUTOTUNE_SETTING == 'fast'):
 else:
     get_autotune_config = get_default_config
 
+def _default_revsplitk_bsk(args):
+    k, g, e = args['K'], args['group_size'], args['elements_per_sample']
+    bsk = max(32, e)
+    while bsk > 8 and bsk > k:
+        bsk //= 2
+    if g > 1:
+        while bsk > 8 and (bsk * 2 > g):
+            bsk //= 2
+    if args.get('channel_scale_mode', 0) == 5:
+        bsk = min(bsk, BLOCK_QUANT_SIZE)
+    return max(bsk, 8)
+
+def _maybe_heuristics(values):
+    return triton.heuristics(values) if len(get_autotune_config()) == 1 else (lambda fn: fn)
+
 @triton.autotune(
     configs=get_autotune_config(),
     key = KEYS,
@@ -244,7 +266,11 @@ else:
     prune_configs_by = {'early_config_prune': lambda _c, _n, **_kw: list(kernel_config_pruner(_c, _n, **_kw))},
     use_cuda_graph = AUTOTUNE.USE_CUDA_GRAPH,
 )
-
+@_maybe_heuristics({
+    'BLOCK_SIZE_K': _default_revsplitk_bsk,
+    'EVEN_K': lambda args: args['K'] % (args['BLOCK_SIZE_K'] * 2) == 0,
+    'EVEN_N': lambda args: args['N'] % args['BLOCK_SIZE_N'] == 0,
+})
 @triton.jit
 def gemv_INT_revsplitK_kernel(
     a_ptr, b_ptr, c_ptr,
@@ -331,7 +357,7 @@ def gemv_INT_revsplitK_kernel(
     #-----------------------------------------------------------------------------------------------------------
     #Load meta data first, for two passes
     if(W_group_mode > 0):
-        k_m = (pid_k * (BLOCK_SIZE_K / group_size)).to(tl.int32)
+        k_m = 0 if group_size == 1 else (pid_k * (BLOCK_SIZE_K / group_size)).to(tl.int32)
 
     if(W_group_mode >= 2): #[2, 3, 4]
         scales = load_ptr(scales_ptr + offs_bn[None, :] * stride_meta_n + k_m * stride_meta_g, offs_bn[None, :] < N, meta_evict_policy, not EVEN_N)
@@ -403,8 +429,13 @@ def gemv_INT_revsplitK_kernel(
     if(dump_b_val > 0): b = b.to(tl.float32) * dump_b_val
     if channel_scale_mode == 5:
         k_m_bq2 = ((pid_k + 1) * BLOCK_SIZE_K) // block_quant_size
-        scales_b2 = tl.load(scales_ptr + k_m_bq2 * stride_meta_g + n_m_bq * stride_meta_n, eviction_policy=meta_evict_policy)
-        scales_a2 = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq2 * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
+        if EVEN_K:
+            scales_b2 = tl.load(scales_ptr + k_m_bq2 * stride_meta_g + n_m_bq * stride_meta_n, eviction_policy=meta_evict_policy)
+            scales_a2 = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq2 * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
+        else:
+            valid_k2 = k_m_bq2 < tl.cdiv(K, block_quant_size)
+            scales_b2 = tl.load(scales_ptr + k_m_bq2 * stride_meta_g + n_m_bq * stride_meta_n, mask=valid_k2, other=0.0, eviction_policy=meta_evict_policy)
+            scales_a2 = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq2 * stride_meta_a_g, mask=(offs_am < M) & valid_k2, other=0.0, eviction_policy=meta_evict_policy)
         acc += tl.sum(a.to(acc_dtype) * b.to(acc_dtype), axis=0, keep_dims=True).to(tl.float32) * scales_a2[:, None] * scales_b2
     else:
         if(dot_prod_mode == 0):

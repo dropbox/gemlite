@@ -69,8 +69,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         #Only use higher split_k values for smaller m
         if(m >= 32): split_k = min(split_k, 8)
 
-        #Constraint: BLOCK_SIZE_K >= group_size
-        block_size_k = min(block_size_k, g)
+        #Constraint: BLOCK_SIZE_K <= group_size, >= max(32, e)
+        if g > 1:
+            block_size_k = min(block_size_k, g)
+        block_size_k = max(block_size_k, max(32, e))
         block_size_k = next_power_of_2(block_size_k)
         block_size_n = next_power_of_2(block_size_n)
 
@@ -361,10 +363,16 @@ def gemm_splitK_persistent_kernel(
     
             #Meta-data loading policy
             if(W_group_mode > 0):
-                k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32) 
+                if group_size == 1:
+                    k_m = 0
+                elif group_size < BLOCK_SIZE_K:
+                    k_m = offs_ak[:, None] // group_size
+                else:
+                    k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32)
+                meta_mask = (offs_bn[None, :] < N) & (k_m < (K // group_size))
 
             if(W_group_mode >= 2): #[2, 3, 4]
-                scales = tl.load(scales_ptrs + k_m * stride_meta_g, eviction_policy=meta_evict_policy) 
+                scales = tl.load(scales_ptrs + k_m * stride_meta_g, mask=meta_mask, other=0.0, eviction_policy=meta_evict_policy)
             else:
                 scales = None
 
@@ -372,7 +380,7 @@ def gemm_splitK_persistent_kernel(
                 if(zero_is_scalar):
                     zeros = zero_scalar
                 else:
-                    zeros = tl.load(zeros_ptrs  + k_m * stride_meta_g, eviction_policy=meta_evict_policy) 
+                    zeros = tl.load(zeros_ptrs + k_m * stride_meta_g, mask=meta_mask, other=0.0, eviction_policy=meta_evict_policy)
             else:
                 zeros = None
 
@@ -439,7 +447,7 @@ def gemm_splitK_persistent_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros
         x, W_q, output,
         scales, zeros, scales_x,
         M, N, K, M_CLOSEST,
-        W_nbits, group_size, unpack_mask, elements_per_sample, type_id,
+        W_nbits, group_size, unpack_mask, elements_per_sample, type_id, x.dtype.itemsize, W_q.dtype.itemsize,
         x.stride(0), x.stride(1),
         W_q.stride(0), W_q.stride(1),
         output.stride(0), output.stride(1),
