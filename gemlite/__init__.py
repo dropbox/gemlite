@@ -1,4 +1,4 @@
-__version__ = "0.6.0.post2"
+__version__ = "0.6.1"
 __author__  = 'Dr. Hicham Badri'
 __credits__ = 'Mobius Labs GmbH'
 
