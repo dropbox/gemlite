@@ -71,7 +71,6 @@ GEMLITE_USE_TMA              = False # Set to False for faster MXFP8 on sm_120
 GEMLITE_ENABLE_PTX_FP4_PACK  = False # Set to True for hardware e2m1x2 FP4 packing (requires CUDA 13.0+ ptxas)
 GEMLITE_FAST_NVFP4           = False
 GEMLITE_NVFP4_META_SCALES    = []  # Pre-allocated per-GPU meta_scale tensors
-GEMLITE_NVFP4_INPUT_SCALES: dict = {}  # per-layer calibrated scale, keyed by W_q.data_ptr()
 
 ###################################################################################
 #Utils
@@ -285,14 +284,16 @@ def forward_functional(
         elif(input_dtype in [DType.MXFP4] and channel_scale_mode == 4): #MXPF4
             x, scales_x = scale_activations_mxfp4(x)
 
-        elif(input_dtype in [DType.NVFP4] and channel_scale_mode == 4): #NVPF4: TODO
-            meta_scale = tensor_args[3]
-            _static_meta = GEMLITE_NVFP4_INPUT_SCALES.get(tensor_args[0].data_ptr()) \
-                if GEMLITE_NVFP4_INPUT_SCALES else None
-            if _static_meta is None and GEMLITE_FAST_NVFP4:
-                _static_meta = GEMLITE_NVFP4_META_SCALES[x.device.index]
-            x, scales_x, meta_scale_a = scale_activations_nvfp4(x, meta_scale=_static_meta)
-            meta_scale = 1.0 / (meta_scale * meta_scale_a)
+        elif input_dtype == DType.NVFP4 and channel_scale_mode == 4:
+            if len(tensor_args) > 4:
+                # Calibrated layers supply the quantizer scale and final GEMM alpha.
+                input_meta_scale, meta_scale = tensor_args[4:]
+                x, scales_x, _ = scale_activations_nvfp4(x, meta_scale=input_meta_scale)
+            else:
+                # Fast mode can be toggled after loading the layer.
+                static = GEMLITE_NVFP4_META_SCALES[x.device.index] if GEMLITE_FAST_NVFP4 else None
+                x, scales_x, meta_scale_a = scale_activations_nvfp4(x, meta_scale=static)
+                meta_scale = 1.0 / (tensor_args[3] * meta_scale_a)
 
     # For weight-only NVFP4 (group_size=16): pass stored meta_scale to the kernel
     if not scaled_activations and meta_args[2] == 16:
@@ -467,6 +468,8 @@ class GemLiteLinearTriton(torch.nn.Module):
         self.register_buffer("metadata",   torch.empty(0, dtype=torch.int32))
         self.register_buffer("orig_shape", torch.empty(0, dtype=torch.int32))
         self.register_buffer("meta_scale", torch.tensor(0.0, dtype=torch.float32))
+        self.register_buffer("input_meta_scale", None)
+        self.register_buffer("alpha", None, persistent=False)
         # bias mirrors nn.Linear: key appears in state_dict only when populated.
         self.register_parameter("bias", None)
 
@@ -497,6 +500,16 @@ class GemLiteLinearTriton(torch.nn.Module):
         # nn.Linear-style: name appears in state_dict() only when populated.
         self._clear_slot(name)
         self.register_parameter(name, None)
+
+    def _set_nvfp4_input_scale(self, input_meta_scale):
+        """Store the calibrated quantizer multiplier and derive GEMM alpha once."""
+        if input_meta_scale is None:
+            self.input_meta_scale = self.alpha = None
+            return
+        self.input_meta_scale = input_meta_scale.detach().to(
+            device=self.W_q.device, dtype=torch.float32
+        ).reshape(1)
+        self.alpha = 1.0 / (self.meta_scale * self.input_meta_scale)
 
     def _save_to_state_dict(self, destination, prefix, keep_vars):
         # Rebuild metadata from live attributes to ensure consistency
@@ -592,6 +605,7 @@ class GemLiteLinearTriton(torch.nn.Module):
             "meta_scale",
             torch.tensor(_ms, device=_device, dtype=torch.float32),
         )
+        self._set_nvfp4_input_scale(sd.get("input_meta_scale"))
 
     def load_state_dict(self, state_dict, strict=True, assign=False):
         # Backward-compat path: existing callers passing the raw checkpoint dict
@@ -604,6 +618,7 @@ class GemLiteLinearTriton(torch.nn.Module):
             "metadata":   state_dict.pop("metadata",   None),
             "orig_shape": state_dict.pop("orig_shape", None),
             "meta_scale": state_dict.pop("meta_scale", None),
+            "input_meta_scale": state_dict.pop("input_meta_scale", None),
         }
         state_dict.pop("scales_5d", None)
         self._apply_state_dict(sd)
@@ -616,7 +631,7 @@ class GemLiteLinearTriton(torch.nn.Module):
         # tensors, so we extract our keys here and delegate to _apply_state_dict
         # instead of letting nn.Module's default copy_-based loader run.
         sd = {}
-        keys = ("W_q", "bias", "scales", "zeros", "metadata", "orig_shape", "meta_scale")
+        keys = ("W_q", "bias", "scales", "zeros", "metadata", "orig_shape", "meta_scale", "input_meta_scale")
         for k in keys:
             full = prefix + k
             if full in state_dict:
@@ -654,6 +669,7 @@ class GemLiteLinearTriton(torch.nn.Module):
         # (e.g. self.zeros = int(zeros), self.bias = tensor) aren't rejected
         # by nn.Module's typed setattr. Re-registered at the end of pack().
         self._clear_pack_slots()
+        self._set_nvfp4_input_scale(None)
 
         #Check inputs
         raise_unsupported = False
@@ -888,7 +904,10 @@ class GemLiteLinearTriton(torch.nn.Module):
         meta_scale = self.meta_scale
         if not isinstance(meta_scale, torch.Tensor):
             meta_scale = torch.tensor(meta_scale, dtype=torch.float32, device=self.W_q.device)
-        return [self.W_q, self.scales, self.zeros, meta_scale]
+        args = [self.W_q, self.scales, self.zeros, meta_scale]
+        if self.input_meta_scale is not None:
+            args.extend((self.input_meta_scale, self.alpha))
+        return args
 
     def get_meta_args(self):
         return [int(self.scaled_activations),

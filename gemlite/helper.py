@@ -1200,9 +1200,8 @@ class A4W4_NVFP_dynamic:
             )
         if input_scale is not None:
             # ModelOpt input_scale = global_amax/(448*6); gemlite kernel expects 1/input_scale.
-            from gemlite.core import GEMLITE_NVFP4_INPUT_SCALES
-            _is = input_scale.to(dtype=torch.float32, device=gemlite_linear.W_q.device).reshape(1)
-            GEMLITE_NVFP4_INPUT_SCALES[gemlite_linear.W_q.data_ptr()] = (1.0 / _is).contiguous()
+            input_scale = input_scale.to(dtype=torch.float32, device=gemlite_linear.W_q.device)
+            gemlite_linear._set_nvfp4_input_scale(1.0 / input_scale)
         return gemlite_linear
 
 
