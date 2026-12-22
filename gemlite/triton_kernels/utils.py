@@ -177,23 +177,38 @@ def estimate_shared_memory_per_block(block_size_m, block_size_n, block_size_k, a
     return estimated_smem
 
 def gemm_m_bucket(m, input_dtype):
-    # NVFP4 uses a different search starting at 32. Keep 25-31 separate
+    # MX uses a different search starting at 32. Keep 25-31 separate
     # so the first call in either range cannot dictate the other's tile.
     bucket = get_closest_m(m)
-    if input_dtype == DType.NVFP4.value and m < 32 and bucket == 32:
+    if is_mx_dtype(input_dtype) and m < 32 and bucket == 32:
         return 31
     return bucket
 
 
-def use_nvfp4_decode_pruner(nargs, kwargs, setting):
-    return (setting == 'fast' and not IS_HIP and 32 <= nargs['M'] <= 64
-            and kwargs['load_scales_as_block'] and not kwargs['use_5d_scales']
-            and nargs['group_size'] == 16 and nargs['elements_per_sample'] == 2
-            and kwargs['channel_scale_mode'] == 4 and nargs['a_ptr'].dtype == torch.uint8)
+def _mx_decode_operands(nargs, kwargs):
+    # Group-scaled 4-bit weights, either packed E2M1 or E4M3 activations.
+    if IS_HIP or not kwargs['load_scales_as_block'] or kwargs['use_5d_scales']:
+        return False
+    return (nargs['elements_per_sample'] == 2 and kwargs['channel_scale_mode'] == 4
+            and nargs['group_size'] in (16, 32)
+            and nargs['a_ptr'].dtype in (torch.uint8, torch.float8_e4m3fn))
 
 
-def prune_nvfp4_decode(configs, nargs, *, split_k):
-    """Fast search for row-major FP4 activations and weights, 32-64 rows."""
+def _mx_decode_smem(nargs, bm, bn, bk, stages):
+    packed_a = 2 if nargs['a_ptr'].dtype == torch.uint8 else 1
+    a = bm * (bk // packed_a) * nargs['a_sizeof']
+    b = bn * (bk // nargs['elements_per_sample']) * nargs['b_sizeof']
+    scales = (bm + bn) * (bk // nargs['group_size'])
+    return max((a + b + scales) * max(stages - 1, 1), bm * bn * 2)
+
+
+def use_mx_decode_pruner(nargs, kwargs, setting):
+    return (setting == 'fast' and 32 <= nargs['M'] <= 64
+            and _mx_decode_operands(nargs, kwargs))
+
+
+def prune_mx_decode(configs, nargs, *, split_k):
+    """Fast search for row-major MX scales and 4-bit weights, 32-64 rows."""
     m, n, k = nargs['M'], nargs['N'], nargs['K']
     device = nargs['a_ptr'].device.index
     sm_count = torch.cuda.get_device_properties(device).multi_processor_count
@@ -226,9 +241,7 @@ def prune_nvfp4_decode(configs, nargs, *, split_k):
     for bm, bn, bk, warps, stages, requested in candidates:
         if bn > max_bn or bk > max_bk:
             continue
-        while stages > 1 and estimate_shared_memory_per_block(
-            bm, bn, bk, nargs['a_sizeof'], nargs['b_sizeof'], stages, 2, 16, True
-        ) > smem_limit:
+        while stages > 1 and _mx_decode_smem(nargs, bm, bn, bk, stages) > smem_limit:
             stages -= 1
 
         # Compare split and unsplit execution on the same tile. Avoid atomics
@@ -258,13 +271,10 @@ def prune_nvfp4_decode(configs, nargs, *, split_k):
                                 pre_hook=init_to_zero('c_ptr') if parts > 1 else None)
 
 
-def nvfp4_decode_configs(nargs, kwargs, autotune_setting, *, split_k):
+def mx_decode_configs(nargs, kwargs, autotune_setting, *, split_k):
     """Try narrow column tiles to expose parallelism without a split-K reduction."""
-    if (IS_HIP or autotune_setting not in ('fast', 'max')
-            or not kwargs['load_scales_as_block'] or kwargs['use_5d_scales']
-            or nargs['M'] > 16 or nargs['group_size'] != 16
-            or nargs['elements_per_sample'] != 2 or kwargs['channel_scale_mode'] != 4
-            or nargs['a_ptr'].dtype != torch.uint8):
+    if (autotune_setting not in ('fast', 'max') or nargs['M'] > 16
+            or not _mx_decode_operands(nargs, kwargs)):
         return
 
     device = nargs['a_ptr'].device.index
@@ -273,10 +283,7 @@ def nvfp4_decode_configs(nargs, kwargs, autotune_setting, *, split_k):
         for bk in (256, 512):
             if bn > nargs['N'] or bk > nargs['K']:
                 continue
-            smem = estimate_shared_memory_per_block(
-                16, bn, bk, nargs['a_sizeof'], nargs['b_sizeof'], stages,
-                nargs['elements_per_sample'], nargs['group_size'], True,
-            )
+            smem = _mx_decode_smem(nargs, 16, bn, bk, stages)
             if smem > smem_limit:
                 continue
             params = dict(BLOCK_SIZE_M=16, BLOCK_SIZE_N=bn, BLOCK_SIZE_K=bk,

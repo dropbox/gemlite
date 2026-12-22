@@ -63,11 +63,11 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             yield triton.Config(config, num_stages=num_stages, num_warps=num_warps)
             return
 
-    if use_nvfp4_decode_pruner(nargs, kwargs, AUTOTUNE_SETTING):
-        yield from prune_nvfp4_decode(configs, nargs, split_k=False)
+    if use_mx_decode_pruner(nargs, kwargs, AUTOTUNE_SETTING):
+        yield from prune_mx_decode(configs, nargs, split_k=False)
         return
 
-    yield from nvfp4_decode_configs(nargs, kwargs, AUTOTUNE_SETTING, split_k=False)
+    yield from mx_decode_configs(nargs, kwargs, AUTOTUNE_SETTING, split_k=False)
 
     gpu_shared_memory = get_gpu_shared_memory()
     used = set()

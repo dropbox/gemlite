@@ -15,6 +15,7 @@ from .dtypes import *
 from .triton_kernels import *
 from .triton_kernels.utils import gpu_supports_float16_acc, IS_HIP
 from .triton_kernels import utils
+from .triton_kernels.grouped_int4 import grouped_int4
 
 from .bitpack import (
     pack_weights_over_cols_triton,
@@ -291,13 +292,35 @@ def forward_functional(
             x.shape[0], W_nbits, is_mx_dtype(input_dtype), group_size, elements_per_sample
         )
 
-    out = (
-        GEMLITE_TRITON_MAPPING[matmul_type_str]
-        .forward(
-            x, *tensor_args[:3], scales_x, *meta_args[1:-1], data_contiguous, type_id, meta_scale=meta_scale
-        )
-        .view(out_shape)
+    # Asymmetric INT4 with folded BF16 offsets. Keep manual dispatch and
+    # other quantization schemes on their existing paths.
+    w, scales, zeros = tensor_args[:3]
+    grouped_decode = (
+        matmul_type < 0 and x.is_cuda and not IS_HIP and 1 <= batch_size <= 32
+        and x.dtype == torch.bfloat16 and meta_args[6] == DType.BF16.value
+        and W_nbits == 4 and group_size == 64 and elements_per_sample == 8
+        and meta_args[9] == 0 and meta_args[10] == 4 and not scaled_activations
+        and w.dtype == torch.int32 and scales.dtype == zeros.dtype == torch.bfloat16
+        and w.is_contiguous() and scales.is_contiguous() and zeros.is_contiguous()
+        and x.shape[1] % 64 == 0 and out_features % 64 == 0
+        and scales.shape == zeros.shape == (x.shape[1] // 64, out_features)
     )
+    if grouped_decode and batch_size > 2:
+        out = grouped_int4(x, w, scales, zeros).view(out_shape)
+    elif grouped_decode:
+        # Use a separate FP32 reduction buffer. The optional GEMV output
+        # cache is indexed by shape only and can contain BF16 tensors.
+        args = meta_args[1:-1]
+        args[5] = DType.FP32.value
+        out = GEMLITE_TRITON_MAPPING[matmul_type_str].forward(
+            x, w, scales, zeros, scales_x, *args, data_contiguous, type_id,
+            meta_scale=meta_scale, use_output_cache=False,
+        ).to(torch.bfloat16).view(out_shape)
+    else:
+        out = GEMLITE_TRITON_MAPPING[matmul_type_str].forward(
+            x, w, scales, zeros, scales_x, *meta_args[1:-1], data_contiguous, type_id,
+            meta_scale=meta_scale,
+        ).view(out_shape)
 
     if bias is not None:
         out += bias

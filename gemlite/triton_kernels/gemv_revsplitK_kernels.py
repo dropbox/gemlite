@@ -478,7 +478,7 @@ def gemv_revsplitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor
                                                    W_nbits: int, group_size: int, unpack_mask: int, elements_per_sample: int, 
                                                    input_dtype: int, output_dtype: int, acc_dtype: int, meta_dtype:int, 
                                                    channel_scale_mode: int, W_group_mode: int, data_contiguous: bool, type_id: int,
-                                                   meta_scale: float = 0.0,
+                                                   meta_scale: float = 0.0, use_output_cache: bool = True,
                                                    ) -> Tensor:
     
 
@@ -488,7 +488,7 @@ def gemv_revsplitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor
     native_atomic = (output_dtype in [DType.FP16.value, DType.FP32.value]) or gpu_supports_bfloat16_atomicadd()
     kernel_output_dtype = (DTYPE_TO_TORCH[output_dtype] if native_atomic else torch.float32)
 
-    if KERNEL_CACHE.ENABLE and M == 1:
+    if use_output_cache and KERNEL_CACHE.ENABLE and M == 1:
         if (M, N) not in KERNEL_CACHE.CACHE:
             KERNEL_CACHE.CACHE[(M, N)] = {
                 "data": torch.empty((KERNEL_CACHE.CACHE_SIZE, M, N), device=W_q.device, dtype=kernel_output_dtype),
