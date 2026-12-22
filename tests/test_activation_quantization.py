@@ -18,6 +18,8 @@ class TestActivationQuantization(unittest.TestCase):
         x = torch.stack((gate, up), dim=1).reshape(35, 192)
         x = torch.stack((x, -x), dim=-1)[..., 0]
         silu = F.silu(gate.float())
+        gelu = F.gelu(gate.float())
+        gelu_tanh = F.gelu(gate.float(), approximate="tanh")
         scale = torch.tensor([32.], device="cuda")
         for quantize, group, identity, kwargs in (
             (q.scale_activations_mxfp8, 32, 127, {}),
@@ -28,6 +30,11 @@ class TestActivationQuantization(unittest.TestCase):
             for mode, inp, ref in (
                 ("silu", gate, silu),
                 ("silu_and_mul", x, silu * up.float()),
+                ("gelu", gate, gelu),
+                ("gelu_tanh", gate, gelu_tanh),
+                ("gelu_and_mul", x, gelu * up.float()),
+                ("gelu_tanh_and_mul", x, gelu_tanh * up.float()),
+                ("relu2", gate, F.relu(gate.float()).square()),
             ):
                 with self.subTest(format=quantize.__name__, mode=mode, static=bool(kwargs)):
                     actual = quantize(inp, pre_activation=mode, **kwargs)
@@ -92,9 +99,9 @@ class TestActivationQuantization(unittest.TestCase):
                               (q.scale_activations_mxfp8, 32),
                               (q.scale_activations_nvfp4, 16)):
                 pad = (0, -k % group)
-                for mode in ("none", "silu_and_mul"):
+                for mode in ("none", "silu_and_mul", "gelu_and_mul", "gelu_tanh_and_mul", "relu2"):
                     with self.subTest(k=k, quantizer=fn.__name__, mode=mode):
-                        inputs = (gate, up) if mode == "silu_and_mul" else (gate,)
+                        inputs = (gate, up) if mode.endswith("_and_mul") else (gate,)
                         x = torch.cat(inputs, dim=1)
                         padded = torch.cat([F.pad(t, pad) for t in inputs], dim=1)
                         actual = fn(x, pre_activation=mode)
@@ -124,6 +131,33 @@ class TestActivationQuantization(unittest.TestCase):
                 self.assertEqual(linear.in_features, 3000)
                 self.assertEqual(linear.orig_shape.tolist(), [4000, 3000])
                 torch.testing.assert_close(linear(x).float(), reference)
+
+    @unittest.skipUnless(torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 10
+                         and not torch.version.hip, "Requires NVIDIA scaled dot support")
+    def test_gated_linear_partial_width(self):
+        from gemlite.helper import A4W4_MXFP_dynamic, A4W4_NVFP_dynamic, A8W8_MXFP_dynamic
+
+        # K=97 needs a full extra NVFP4 group. Padding the concatenated tensor
+        # at the end would shift the split and read up values from the wrong row.
+        k = 97
+        source = torch.nn.Linear(k, 67, bias=False, device="cuda", dtype=torch.bfloat16)
+        with torch.no_grad():
+            source.weight.zero_()
+            source.weight[:, -1] = 1
+        x = source.weight.new_zeros((2, 5, 2 * k))
+        x[..., k - 1] = 1
+        x[..., -1] = torch.arange(1, 11, device="cuda").view(2, 5)
+        gate, up = x.chunk(2, dim=-1)
+        activated = (F.gelu(gate.float(), approximate="tanh") * up.float()).bfloat16()
+        for processor in (A4W4_MXFP_dynamic(), A4W4_NVFP_dynamic(),
+                          A8W8_MXFP_dynamic(post_scale=False)):
+            layer = processor.from_linear(source, del_orig=False)
+            expected = layer(activated)
+            self.assertTrue((expected > 0).all())
+            layer.pre_activation = "gelu_tanh_and_mul"
+            torch.testing.assert_close(layer(x), expected)
+            with self.assertRaisesRegex(ValueError, "width"):
+                layer(x[..., :64])
 
     def test_invalid_activation_and_width(self):
         x = torch.ones((3, 96), device="cuda")

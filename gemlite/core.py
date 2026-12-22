@@ -231,6 +231,7 @@ def forward_functional(
     tensor_args: List[Tensor],
     meta_args: List[int],
     matmul_type: int = -1, #-1: auto, >=0: manual
+    pre_activation: str = "none",
 ) -> Tensor:
     
     data_contiguous = bool(meta_args[-1])
@@ -252,15 +253,30 @@ def forward_functional(
     x_dtype = x.dtype
 
     scaled_activations = bool(meta_args[0]) and enable_activation_scaling(batch_size)
-    if x.shape[-1] % GemLiteLinearTriton.MIN_SIZE and meta_args[0] and is_mx_dtype(input_dtype):
-        # The group quantizers mask a partial group in-register. Only pad here
-        # when using a different path or when NVFP4 needs an extra whole group.
+    width = x.shape[-1]
+    if pre_activation != "none":
+        if not (scaled_activations and meta_args[9] == 4 and
+                input_dtype in (DType.MXFP4.value, DType.MXFP8.value, DType.NVFP4.value)):
+            raise ValueError("Fused activation requires group-scaled MXFP4, MXFP8 or NVFP4")
+        if utils.is_gated_activation(pre_activation):
+            if width % 2:
+                raise ValueError("Gated activation requires equally sized gate and up projections")
+            width //= 2
+        if not 0 <= tensor_args[0].shape[0] * meta_args[4] - width < GemLiteLinearTriton.MIN_SIZE:
+            raise ValueError("Activation output width does not match packed weight width")
+
+    if width % GemLiteLinearTriton.MIN_SIZE and meta_args[0] and is_mx_dtype(input_dtype):
+        # Group quantizers mask a partial group in-register. NVFP4 may need
+        # an extra whole group. Pad gate and up independently in that case.
         padded_k = tensor_args[0].shape[0] * meta_args[4]
-        pad = padded_k - x.shape[-1]
+        pad = padded_k - width
         if not 0 < pad < GemLiteLinearTriton.MIN_SIZE:
-            raise ValueError(f"Input width {x.shape[-1]} incompatible with packed width {padded_k}")
+            raise ValueError(f"Input width {width} incompatible with packed width {padded_k}")
         if not scaled_activations or meta_args[9] != 4 or pad >= meta_args[2]:
-            x = torch.nn.functional.pad(x, (0, pad))
+            if utils.is_gated_activation(pre_activation):
+                x = torch.nn.functional.pad(x.unflatten(-1, (2, width)), (0, pad)).flatten(-2)
+            else:
+                x = torch.nn.functional.pad(x, (0, pad))
 
     #Dynamic activation quantization
     scales_x = None
@@ -276,23 +292,23 @@ def forward_functional(
             x, scales_x = scale_activations_per_token(x, w_dtype=DTYPE_TO_TORCH[input_dtype.value])
 
         elif(input_dtype in [DType.MXFP8] and channel_scale_mode == 4): #MXPF8
-            x, scales_x = scale_activations_mxfp8(x, w_dtype=torch.float8_e4m3fn)
+            x, scales_x = scale_activations_mxfp8(x, w_dtype=torch.float8_e4m3fn, pre_activation=pre_activation)
 
         elif(input_dtype in [DType.MXFP8] and channel_scale_mode == 2): #MXPF8 with post-scale for the activations
             x, scales_x = scale_activations_per_token(x, w_dtype=torch.float8_e4m3fn)
 
         elif(input_dtype in [DType.MXFP4] and channel_scale_mode == 4): #MXPF4
-            x, scales_x = scale_activations_mxfp4(x)
+            x, scales_x = scale_activations_mxfp4(x, pre_activation=pre_activation)
 
         elif input_dtype == DType.NVFP4 and channel_scale_mode == 4:
             if len(tensor_args) > 4:
                 # Calibrated layers supply the quantizer scale and final GEMM alpha.
                 input_meta_scale, meta_scale = tensor_args[4:]
-                x, scales_x, _ = scale_activations_nvfp4(x, meta_scale=input_meta_scale)
+                x, scales_x, _ = scale_activations_nvfp4(x, meta_scale=input_meta_scale, pre_activation=pre_activation)
             else:
                 # Fast mode can be toggled after loading the layer.
                 static = GEMLITE_NVFP4_META_SCALES[x.device.index] if GEMLITE_FAST_NVFP4 else None
-                x, scales_x, meta_scale_a = scale_activations_nvfp4(x, meta_scale=static)
+                x, scales_x, meta_scale_a = scale_activations_nvfp4(x, meta_scale=static, pre_activation=pre_activation)
                 meta_scale = 1.0 / (tensor_args[3] * meta_scale_a)
 
     # For weight-only NVFP4 (group_size=16): pass stored meta_scale to the kernel
@@ -357,6 +373,7 @@ def forward_functional_fake(
     tensor_args: List[Tensor],
     meta_args: List[int],
     matmul_type: int = -1,
+    pre_activation: str = "none",
 ) -> Tensor:
     out_features = tensor_args[0].shape[1]
     return torch.empty(x.shape[:-1] + (out_features,), device=x.device, dtype=x.dtype)
@@ -457,6 +474,7 @@ class GemLiteLinearTriton(torch.nn.Module):
             self.scaled_activations = scaled_activations
 
         #Default forward
+        self.pre_activation = "none"
         self.forward = self.forward_auto_no_warmup
 
         # Register the serialized checkpoint schema up front so fresh modules
@@ -932,6 +950,7 @@ class GemLiteLinearTriton(torch.nn.Module):
             self.get_tensor_args(),
             self.get_meta_args(),
             GEMLITE_MATMUL_TYPES_MAPPING[matmul_type],
+            pre_activation=self.pre_activation,
         )
 
     # #Main auto call without exhaustive search
@@ -941,6 +960,7 @@ class GemLiteLinearTriton(torch.nn.Module):
             self.bias,
             self.get_tensor_args(),
             self.get_meta_args(),
+            pre_activation=self.pre_activation,
         )
 
     @staticmethod

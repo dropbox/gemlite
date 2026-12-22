@@ -87,6 +87,7 @@ logger = logging.getLogger(__name__)
 
 _VLLM_ENV_DEFAULTS = {
     "VLLM_GEMLITE_ENABLE": "0",
+    "VLLM_GEMLITE_FUSE_ACT_QUANT": "1",
     "VLLM_GEMLITE_ENABLE_LIST": "",
     "VLLM_GEMLITE_ONTHEFLY_QUANT": "",
     "VLLM_GEMLITE_SKIP_MODULES": "lm_head,visual,vision",
@@ -110,7 +111,7 @@ def _register_vllm_env_vars() -> None:
         return
 
     # The default enable list is implicit. Adding a scheme changes the graph
-    # even when all four user-facing environment variables stay the same.
+    # even when all user-facing environment variables stay the same.
     registry.setdefault("VLLM_GEMLITE_SUPPORTED_SCHEMES", lambda: sorted(SUPPORTED))
 
     for name, default in _VLLM_ENV_DEFAULTS.items():
@@ -551,6 +552,7 @@ def enable_gemlite(names: Optional[Iterable[str]] = None) -> None:
 #
 # Env vars:
 #   VLLM_GEMLITE_ENABLE         -- "0"/"1" (default "0"). Pre-quantized path.
+#   VLLM_GEMLITE_FUSE_ACT_QUANT -- "0"/"1" (default "1"). Eligible GemLite layers only.
 #   VLLM_GEMLITE_ENABLE_LIST    -- comma-separated subset of SUPPORTED names.
 #   VLLM_GEMLITE_ONTHEFLY_QUANT -- preset name; on-the-fly quantization.
 #   VLLM_GEMLITE_SKIP_MODULES   -- comma-separated skip list overrides.
@@ -605,6 +607,11 @@ def patch_vllm() -> None:
         else:
             from .onthefly import set_onthefly_quant
             set_onthefly_quant(skip_modules=skip_modules, **preset)
+
+    fuse = os.getenv("VLLM_GEMLITE_FUSE_ACT_QUANT", _VLLM_ENV_DEFAULTS["VLLM_GEMLITE_FUSE_ACT_QUANT"])
+    if fuse == "1" and (_ENABLED or mode in _ONTHEFLY_PRESETS):
+        from .fusion import install_activation_fusion
+        install_activation_fusion()
 
     logger.warning("gemlite vLLM patch applied (mode=%s)", mode)
 

@@ -249,3 +249,93 @@ def test_mx_rejects_nvfp4_scale_format():
     layer.register_buffer("weight_scale", torch.tensor([1.0]).to(torch.float8_e4m3fn))
     with pytest.raises(ValueError, match="Unsupported MX"):
         _mx_scales(layer)
+
+
+@pytest.mark.parametrize("enable,fuse,expected", [
+    (None, None, False),
+    ("0", "1", False),
+    ("1", None, True),
+    ("1", "0", False),
+    ("1", "1", True),
+])
+def test_activation_quantization_flag(monkeypatch, enable, fuse, expected):
+    from gemlite.vllm import fusion
+
+    calls = []
+    monkeypatch.setattr(backend, "_APPLIED", False)
+    monkeypatch.setattr(backend, "_ENABLED", set())
+    monkeypatch.delenv("VLLM_GEMLITE_ONTHEFLY_QUANT", raising=False)
+    for key, value in (("VLLM_GEMLITE_ENABLE", enable), ("VLLM_GEMLITE_FUSE_ACT_QUANT", fuse)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    monkeypatch.setattr(backend, "enable_gemlite", lambda _: backend._ENABLED.add("A8W8_MXFP_DYNAMIC"))
+    monkeypatch.setattr(fusion, "install_activation_fusion", lambda: calls.append(True))
+    backend.patch_vllm()
+    backend.patch_vllm()
+    assert bool(backend._ENABLED) == (enable == "1")
+    assert len(calls) == int(expected)
+
+
+def _empty_module(cls):
+    # Avoid initializing a tensor-parallel process group in plugin routing tests.
+    module = object.__new__(cls)
+    torch.nn.Module.__init__(module)
+    return module
+
+
+@pytest.mark.parametrize("name,approximate,mode", [
+    ("SiluAndMul", None, "silu_and_mul"),
+    ("GeluAndMul", "none", "gelu_and_mul"),
+    ("GeluAndMul", "tanh", "gelu_tanh_and_mul"),
+    ("GELU", None, "gelu"),
+    ("GELUTanh", None, "gelu_tanh"),
+    ("ReLUSquaredActivation", None, "relu2"),
+])
+def test_fuse_activation_quantization(name, approximate, mode):
+    from vllm.model_executor.layers import activation
+    from vllm.model_executor.layers.linear import RowParallelLinear
+    from gemlite.core import DType, GemLiteLinearTriton
+    from gemlite.vllm.fusion import fuse_activation_quantization
+
+    class Gemma3MLP(torch.nn.Module):
+        __module__ = "vllm.model_executor.models.gemma3"
+
+    class NemotronHMLP(torch.nn.Module):
+        __module__ = "vllm.models.nemotron_h.common.model"
+
+    gated = mode.endswith("_and_mul")
+    mlp = Gemma3MLP() if gated else NemotronHMLP()
+    act = _empty_module(getattr(activation, name))
+    if approximate:
+        act.approximate = approximate
+    mlp.act_fn = act
+    up = torch.nn.Identity()
+    up.output_size_per_partition = 256 if gated else 128
+    setattr(mlp, "gate_up_proj" if gated else "up_proj", up)
+    down = mlp.down_proj = _empty_module(RowParallelLinear)
+    down.input_is_parallel = True
+    assert not fuse_activation_quantization(mlp)
+    assert mlp.act_fn is act
+
+    gl = down.gemlite_linear = _empty_module(GemLiteLinearTriton)
+    gl.in_features = 128
+    gl.scaled_activations = True
+    gl.input_dtype = DType.MXFP8
+    gl.channel_scale_mode = 2
+    assert not fuse_activation_quantization(mlp)
+    gl.channel_scale_mode = 4
+    up.output_size_per_partition += 1
+    assert not fuse_activation_quantization(mlp)
+    assert mlp.act_fn is act
+    up.output_size_per_partition -= 1
+    for dtype in (DType.NVFP4, DType.MXFP4, DType.MXFP8):
+        gl.input_dtype = dtype
+        assert fuse_activation_quantization(mlp) == {(mode, dtype.name): 1}
+        assert isinstance(mlp.act_fn, torch.nn.Identity)
+        assert gl.pre_activation == mode
+    # A reload may change the scheme. Restore the real activation in that case.
+    gl.scaled_activations = False
+    assert not fuse_activation_quantization(mlp)
+    assert mlp.act_fn is act and gl.pre_activation == "none"

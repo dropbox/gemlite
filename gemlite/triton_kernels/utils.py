@@ -3,6 +3,7 @@
 
 import torch, triton, math
 import triton.language as tl
+from triton.language.extra import libdevice
 from triton.runtime import driver
 from ..dtypes import *
 
@@ -29,24 +30,33 @@ def tile_mask(rows, cols, height, width, EVEN_ROWS: tl.constexpr, EVEN_COLS: tl.
         return (rows[:, None] < height) & (cols[None, :] < width)
 
 
+@triton.constexpr_function
+def is_gated_activation(name):
+    return name in ("silu_and_mul", "gelu_and_mul", "gelu_tanh_and_mul")
+
+
 @triton.jit
 def pre_activation_function(x, pre_activation: tl.constexpr, up_ptrs=None, mask=None):
-    """Apply a compile-time activation to a tile before quantization.
-
-    Gated activations read the second half of a concatenated [gate, up] input.
-    Round once to the input dtype as if the activation had been materialized.
-    """
+    """Apply the activation in FP32, rounding once before quantization."""
+    gate = x.to(tl.float32)
     if pre_activation == "none":
-        return x
-    elif pre_activation == "silu":
-        gate = x.to(tl.float32)
-        return (gate * tl.sigmoid(gate)).to(x.dtype)
-    elif pre_activation == "silu_and_mul":
-        gate = x.to(tl.float32)
-        up = tl.load(up_ptrs, mask=mask, other=None if mask is None else 0.).to(tl.float32)
-        return (gate * tl.sigmoid(gate) * up).to(x.dtype)
+        y = gate
+    elif pre_activation == "silu" or pre_activation == "silu_and_mul":
+        y = gate * tl.sigmoid(gate)
+    elif pre_activation == "gelu" or pre_activation == "gelu_and_mul":
+        y = 0.5 * gate * (1.0 + tl.erf(gate * 0.7071067811865476))
+    elif pre_activation == "gelu_tanh" or pre_activation == "gelu_tanh_and_mul":
+        inner = 0.7978845608028654 * (gate + 0.044715 * gate * gate * gate)
+        y = 0.5 * gate * (1.0 + libdevice.tanh(inner))
+    elif pre_activation == "relu2":
+        positive = tl.maximum(gate, 0.)
+        y = positive * positive
     else:
         tl.static_assert(False, "Unsupported pre_activation")
+    if is_gated_activation(pre_activation):
+        up = tl.load(up_ptrs, mask=mask, other=None if mask is None else 0.)
+        y = y * up.to(tl.float32)
+    return y.to(x.dtype)
 
 
 @triton.jit

@@ -7,7 +7,7 @@ from torch import Tensor
 import triton
 import triton.language as tl
 from triton.language.extra import libdevice
-from .triton_kernels.utils import IS_HIP, get_closest_m, pre_activation_function, tile_mask
+from .triton_kernels.utils import IS_HIP, get_closest_m, is_gated_activation, pre_activation_function, tile_mask
 from .dtypes import *
 
 GEMLITE_ENABLE_PTX_FP4_PACK = False # Enable with CUDA13+ ptxas
@@ -525,10 +525,10 @@ def _prune_activation_configs(configs, named_args, **kwargs):
 
 
 def _activation_input(tensor, group_size, pre_activation):
-    if pre_activation not in ('none', 'silu', 'silu_and_mul'):
+    if not is_gated_activation(pre_activation) and pre_activation not in ("none", "silu", "gelu", "gelu_tanh", "relu2"):
         raise ValueError(f"Unknown pre_activation: {pre_activation!r}")
     width = tensor.shape[-1]
-    parts = 2 if pre_activation == 'silu_and_mul' else 1
+    parts = 2 if is_gated_activation(pre_activation) else 1
     if not width or width % parts:
         raise ValueError(f"Invalid input width {width} for {pre_activation}")
     x = tensor.contiguous().view(-1, width)
@@ -550,7 +550,7 @@ _ACTIVATION_ALIGNMENT = {
 def _activation_tile(X, rows, cols, M, STRIDE: tl.constexpr,
                      PRE_ACTIVATION: tl.constexpr, EVEN_M: tl.constexpr):
     # The up projection starts at the logical width, before any K padding.
-    width: tl.constexpr = STRIDE // 2 if PRE_ACTIVATION == "silu_and_mul" else STRIDE
+    width: tl.constexpr = STRIDE // 2 if is_gated_activation(PRE_ACTIVATION) else STRIDE
     mask = tile_mask(rows, cols, M, width, EVEN_M, width % cols.shape[0] == 0)
     ptrs = X + rows[:, None].to(tl.int64) * STRIDE + cols[None, :]
     x = tl.load(ptrs, mask=mask, other=None if mask is None else 0.)
