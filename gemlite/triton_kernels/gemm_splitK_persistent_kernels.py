@@ -39,6 +39,8 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             config.pop('reg_dec_producer', None)
             config.pop('reg_inc_consumer', None)
 
+            for key in ("EVEN_M", "EVEN_N", "EVEN_K"):
+                config.pop(key, None)
             yield triton.Config(config,
                 num_stages=num_stages,
                 num_warps=num_warps,
@@ -256,7 +258,11 @@ else:
     prune_configs_by = {'early_config_prune': lambda _c, _n, **_kw: list(kernel_config_pruner(_c, _n, **_kw))},
     use_cuda_graph = AUTOTUNE.USE_CUDA_GRAPH,
 )
-
+@triton.heuristics({
+    "EVEN_M": lambda args: args["M"] % args["BLOCK_SIZE_M"] == 0,
+    "EVEN_N": lambda args: args["N"] % args["BLOCK_SIZE_N"] == 0,
+    "EVEN_K": lambda args: args["K"] % (args["BLOCK_SIZE_K"] * args["SPLIT_K"]) == 0,
+})
 @triton.jit
 def gemm_splitK_persistent_kernel(
     a_ptr, b_ptr, c_ptr,
@@ -291,6 +297,7 @@ def gemm_splitK_persistent_kernel(
     A_load_order: tl.constexpr, 
     data_contiguous: tl.constexpr,
     NUM_SMS: tl.constexpr,
+    EVEN_M: tl.constexpr, EVEN_N: tl.constexpr, EVEN_K: tl.constexpr,
     #################################
     meta_evict_policy: tl.constexpr = '',
     atomic_mode: tl.constexpr = 'relaxed',
@@ -351,15 +358,17 @@ def gemm_splitK_persistent_kernel(
         for k in range(0, num_pid_k):
             offs_ak = offs_k_base + k * (BLOCK_SIZE_K * SPLIT_K)
             offs_bk = offs_ak // elements_per_sample
-            a_mask  = ((offs_am[:, None] < M) & (offs_ak[None, :] < K)).to(tl.int1)
+            a_mask = tile_mask(offs_am, offs_ak, M, K, EVEN_M, EVEN_K)
+            # Use logical K offsets for the mask, packed offsets for addressing.
+            b_mask = tile_mask(offs_ak, offs_bn, K, N, EVEN_K, EVEN_N)
 
             if(A_load_order == 0):
-                a = tl.load(a_ptrs + offs_ak[None, :] * stride_ak, mask=a_mask, other=0., eviction_policy=a_evict)
+                a = load_ptr(a_ptrs + offs_ak[None, :] * stride_ak, a_mask, a_evict, not (EVEN_M and EVEN_K))
 
-            b = tl.load(b_ptrs + offs_bk[:, None] * stride_bk, eviction_policy=b_evict)
+            b = load_ptr(b_ptrs + offs_bk[:, None] * stride_bk, b_mask, b_evict, not (EVEN_K and EVEN_N))
 
             if(A_load_order == 1):
-                a = tl.load(a_ptrs + offs_ak[None, :] * stride_ak, mask=a_mask, other=0., eviction_policy=a_evict)
+                a = load_ptr(a_ptrs + offs_ak[None, :] * stride_ak, a_mask, a_evict, not (EVEN_M and EVEN_K))
     
             #Meta-data loading policy
             if(W_group_mode > 0):
@@ -369,10 +378,11 @@ def gemm_splitK_persistent_kernel(
                     k_m = offs_ak[:, None] // group_size
                 else:
                     k_m = ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32)
-                meta_mask = (offs_bn[None, :] < N) & (k_m < (K // group_size))
+                meta_mask = group_mask(k_m, offs_bn, K // group_size, N,
+                                       EVEN_K or group_size == 1, EVEN_N)
 
             if(W_group_mode >= 2): #[2, 3, 4]
-                scales = tl.load(scales_ptrs + k_m * stride_meta_g, mask=meta_mask, other=0.0, eviction_policy=meta_evict_policy)
+                scales = load_ptr(scales_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, meta_mask is not None)
             else:
                 scales = None
 
@@ -380,12 +390,12 @@ def gemm_splitK_persistent_kernel(
                 if(zero_is_scalar):
                     zeros = zero_scalar
                 else:
-                    zeros = tl.load(zeros_ptrs + k_m * stride_meta_g, mask=meta_mask, other=0.0, eviction_policy=meta_evict_policy)
+                    zeros = load_ptr(zeros_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, meta_mask is not None)
             else:
                 zeros = None
 
             if(A_load_order == 2):
-                a = tl.load(a_ptrs + offs_ak[None, :] * stride_ak, mask=a_mask, other=0., eviction_policy=a_evict)
+                a = load_ptr(a_ptrs + offs_ak[None, :] * stride_ak, a_mask, a_evict, not (EVEN_M and EVEN_K))
 
             # Unpack and dequantize
             if(elements_per_sample > 1):
@@ -397,17 +407,17 @@ def gemm_splitK_persistent_kernel(
         #############################################################################################################
         #Channel-wise scaling
         if(channel_scale_mode == 1): #weight-only
-            scales_b = tl.load(scales_ptr + offs_bn, mask=offs_bn < N, other=1, eviction_policy=meta_evict_policy)
+            scales_b = load_ptr(scales_ptr + offs_bn, offs_bn < N, meta_evict_policy, not EVEN_N, other=1)
             acc      = acc.to(meta_dtype) * scales_b[None, :]
 
         if(channel_scale_mode == 2): #activation-only
-            scales_a = tl.load(scales_a_ptr + offs_am, mask=offs_am < M, other=1, eviction_policy=meta_evict_policy)
+            scales_a = load_ptr(scales_a_ptr + offs_am, offs_am < M, meta_evict_policy, not EVEN_M, other=1)
             scales_b = tl.full((BLOCK_SIZE_N,), value=1, dtype=meta_dtype)
             acc      = acc.to(meta_dtype) * (scales_a[:, None] * scales_b[None, :])
 
         if(channel_scale_mode == 3): #weight + activation
-            scales_a = tl.load(scales_a_ptr + offs_am, mask=offs_am < M, other=1, eviction_policy=meta_evict_policy)
-            scales_b = tl.load(scales_ptr   + offs_bn, mask=offs_bn < N, other=1, eviction_policy=meta_evict_policy)
+            scales_a = load_ptr(scales_a_ptr + offs_am, offs_am < M, meta_evict_policy, not EVEN_M, other=1)
+            scales_b = load_ptr(scales_ptr + offs_bn, offs_bn < N, meta_evict_policy, not EVEN_N, other=1)
             acc      = acc.to(meta_dtype) * (scales_a[:, None] * scales_b[None, :])
 
         #############################################################################################################
@@ -417,7 +427,7 @@ def gemm_splitK_persistent_kernel(
         offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
         offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
         c_ptrs = c_ptr + stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-        mask   = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
+        mask = tile_mask(offs_cm, offs_cn, M, N, EVEN_M, EVEN_N)
 
         if(SPLIT_K > 1):
             tl.atomic_add(c_ptrs, acc, mask=mask, sem=atomic_mode) 

@@ -957,6 +957,20 @@ class A8W8_MXFP_dynamic:
         torch.cuda.empty_cache()
         return out_layer
 
+def _mx_padded_weight(weight):
+    # Grouping a flattened, unaligned weight would mix adjacent output rows.
+    pad = -weight.shape[-1] % GemLiteLinearTriton.MIN_SIZE
+    return (torch.nn.functional.pad(weight, (0, pad)) if pad else weight), weight.shape[-1]
+
+
+def _restore_mx_width(layer, width):
+    # The packed weight and kernel signature keep their physical K.
+    if layer.in_features != width:
+        layer.in_features = width
+        layer.orig_shape[1] = width
+    return layer
+
+
 class A8Wn_MXFP_dynamic:
     def __init__(self, device='cuda:0', dtype=None, post_scale=True, fp8=default_fp8, W_nbits=None):
         assert W_nbits is not None, "W_nbits argument should be eitehr 8 or 4, not None)."
@@ -1022,7 +1036,7 @@ class A8Wn_MXFP_dynamic:
         if(self.quantizer_mx is None):
             self.quantizer_mx = WeightQuantizerMXFP(device=self.device, compute_dtype=linear_layer.weight.dtype)
 
-        W = linear_layer.weight.data
+        W, width = _mx_padded_weight(linear_layer.weight.data)
         bias = linear_layer.bias.clone() if (linear_layer.bias is not None) else None 
         group_size = 32
         N, K = W.shape
@@ -1039,7 +1053,7 @@ class A8Wn_MXFP_dynamic:
         #Clean-uo
         del W_q
         torch.cuda.empty_cache()
-        return out_layer
+        return _restore_mx_width(out_layer, width)
 
 class A8W8_MXFP_dynamic(A8Wn_MXFP_dynamic):
     def __init__(self, device='cuda:0', dtype=None, post_scale=True, fp8=default_fp8):
@@ -1108,7 +1122,7 @@ class A4W4_MXFP_dynamic:
         if(self.quantizer_mx is None):
             self.quantizer_mx = WeightQuantizerMXFP(device=self.device, compute_dtype=linear_layer.weight.dtype)
 
-        W = linear_layer.weight.data
+        W, width = _mx_padded_weight(linear_layer.weight.data)
         bias = linear_layer.bias.clone() if (linear_layer.bias is not None) else None 
         N, K = W.shape
         W_q, scales = self.quantizer_mx.quantize_mxfp4(W, index=True)
@@ -1121,7 +1135,7 @@ class A4W4_MXFP_dynamic:
         #Clean-uo
         del W_q
         torch.cuda.empty_cache()
-        return out_layer
+        return _restore_mx_width(out_layer, width)
 
 class A4W4_NVFP_dynamic:
     def __init__(self, device='cuda:0', dtype=None):
@@ -1198,7 +1212,7 @@ class A4W4_NVFP_dynamic:
         if(self.quantizer_mx is None):
             self.quantizer_mx = WeightQuantizerMXFP(device=self.device, compute_dtype=linear_layer.weight.dtype)
 
-        W = linear_layer.weight.data
+        W, width = _mx_padded_weight(linear_layer.weight.data)
         bias = linear_layer.bias.clone() if (linear_layer.bias is not None) else None
         N, K = W.shape
         W_q, scales, _meta_scale = self.quantizer_mx.quantize_nvfp4(W, index=True)
@@ -1210,7 +1224,7 @@ class A4W4_NVFP_dynamic:
         #Clean-uo
         del W_q
         torch.cuda.empty_cache()
-        return out_layer
+        return _restore_mx_width(out_layer, width)
 
 #################################################################################################
 #BitNet

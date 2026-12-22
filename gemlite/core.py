@@ -253,6 +253,16 @@ def forward_functional(
     x_dtype = x.dtype
 
     scaled_activations = bool(meta_args[0]) and enable_activation_scaling(batch_size)
+    if x.shape[-1] % GemLiteLinearTriton.MIN_SIZE and meta_args[0] and is_mx_dtype(input_dtype):
+        # The group quantizers mask a partial group in-register. Only pad here
+        # when using a different path or when NVFP4 needs an extra whole group.
+        padded_k = tensor_args[0].shape[0] * meta_args[4]
+        pad = padded_k - x.shape[-1]
+        if not 0 < pad < GemLiteLinearTriton.MIN_SIZE:
+            raise ValueError(f"Input width {x.shape[-1]} incompatible with packed width {padded_k}")
+        if not scaled_activations or meta_args[9] != 4 or pad >= meta_args[2]:
+            x = torch.nn.functional.pad(x, (0, pad))
+
     #Dynamic activation quantization
     scales_x = None
     meta_scale = 0.0

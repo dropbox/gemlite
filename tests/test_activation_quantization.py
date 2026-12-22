@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: Apache-2.0
+import unittest
+from unittest.mock import patch
+
+import torch
+from torch.nn import functional as F
+
+from gemlite import quant_utils as q
+
+
+@unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+class TestActivationQuantization(unittest.TestCase):
+    def test_pre_activation_and_padding(self):
+        # Both dimensions have partial tiles. Use a strided input to check
+        # that the up projection starts at the logical half-width.
+        gate = torch.linspace(-3, 3, 35 * 96, device="cuda").view(35, 96).bfloat16()
+        up = gate.flip(0) * 0.5
+        x = torch.stack((gate, up), dim=1).reshape(35, 192)
+        x = torch.stack((x, -x), dim=-1)[..., 0]
+        silu = F.silu(gate.float())
+        scale = torch.tensor([32.], device="cuda")
+        for quantize, group, identity, kwargs in (
+            (q.scale_activations_mxfp8, 32, 127, {}),
+            (q.scale_activations_mxfp4, 32, 127, {}),
+            (q.scale_activations_nvfp4, 16, 1, {"meta_scale": scale}),
+            (q.scale_activations_nvfp4, 16, 1, {}),
+        ):
+            for mode, inp, ref in (
+                ("silu", gate, silu),
+                ("silu_and_mul", x, silu * up.float()),
+            ):
+                with self.subTest(format=quantize.__name__, mode=mode, static=bool(kwargs)):
+                    actual = quantize(inp, pre_activation=mode, **kwargs)
+                    expected = quantize(ref.bfloat16(), **kwargs)
+                    for a, b in zip(actual, expected):
+                        torch.testing.assert_close(a.view(torch.uint8), b.view(torch.uint8))
+                    scales = actual[1]
+                    self.assertEqual(scales.shape, (64 if group == 32 else 48, 96 // group))
+                    self.assertTrue((scales[35:].float() == identity).all())
+
+    def test_fp4_midpoints_and_packing(self):
+        # Amax 6 gives scale 1. E2M1 ties round to even, low nibble first.
+        values = [0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5., 6.]
+        x = torch.tensor([values + [-v for v in values]], device="cuda").repeat(1, 2)
+        expected = torch.tensor([[0x20, 0x42, 0x64, 0x76, 0xA8, 0xCA, 0xEC, 0xFE]],
+                                dtype=torch.uint8, device="cuda").repeat(1, 2)
+        for ptx in {False, q.GEMLITE_ENABLE_PTX_FP4_PACK}:
+            with patch.object(q, "GEMLITE_ENABLE_PTX_FP4_PACK", ptx):
+                torch.testing.assert_close(q.scale_activations_mxfp4(x)[0], expected)
+                torch.testing.assert_close(
+                    q.scale_activations_nvfp4(x, meta_scale=x.new_ones(1))[0], expected)
+
+    def test_dynamic_scale_lifetime(self):
+        x = torch.ones((33, 96), device="cuda", dtype=torch.bfloat16)
+        x[-1, -1] = 4.
+        first = q.scale_activations_nvfp4(x)[2]
+        second = q.scale_activations_nvfp4(2 * x)[2]
+        self.assertEqual(first.item(), 448 * 6 / 4)
+        self.assertEqual(second.item(), 448 * 6 / 8)
+
+    def test_aligned_data_with_extra_scale_rows(self):
+        # M=16 fills the data tile, but the grid also covers 16 padding rows.
+        # K=120 needs an input mask even though the packed width fits a tile.
+        for k in (120, 128):
+            x = torch.ones((16, k), device="cuda", dtype=torch.bfloat16)
+            for fn in (q.scale_activations_mxfp4, q.scale_activations_mxfp8):
+                with self.subTest(width=k, quantizer=fn.__name__):
+                    packed, scales = fn(x)
+                    self.assertEqual(scales.shape, (32, 4))
+                    self.assertTrue((scales[16:] == 127).all())
+                    if fn is q.scale_activations_mxfp4:
+                        # A unit value uses scale 1/4 and E2M1 code 6.
+                        self.assertTrue((packed[:, :k // 2] == 0x66).all())
+                        self.assertTrue((packed[:, k // 2:] == 0).all())
+                    else:
+                        self.assertTrue((packed[:, :k].float() == 256).all())
+                        self.assertTrue((packed[:, k:].float() == 0).all())
+
+    def test_partial_group_is_padded_per_row(self):
+        for k in (3000, 2981):
+            gate = torch.randn(10, k, device="cuda", dtype=torch.bfloat16)
+            up = torch.randn_like(gate)
+            for fn, group in ((q.scale_activations_mxfp4, 32),
+                              (q.scale_activations_mxfp8, 32),
+                              (q.scale_activations_nvfp4, 16)):
+                pad = (0, -k % group)
+                for mode in ("none", "silu_and_mul"):
+                    with self.subTest(k=k, quantizer=fn.__name__, mode=mode):
+                        inputs = (gate, up) if mode == "silu_and_mul" else (gate,)
+                        x = torch.cat(inputs, dim=1)
+                        padded = torch.cat([F.pad(t, pad) for t in inputs], dim=1)
+                        actual = fn(x, pre_activation=mode)
+                        expected = fn(padded, pre_activation=mode)
+                        for a, b in zip(actual, expected):
+                            torch.testing.assert_close(a.view(torch.uint8), b.view(torch.uint8))
+
+    @unittest.skipUnless(torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 10
+                         and not torch.version.hip, "Requires NVIDIA scaled dot support")
+    def test_unaligned_linear_last_column(self):
+        from gemlite.helper import A4W4_MXFP_dynamic, A4W4_NVFP_dynamic, A8W8_MXFP_dynamic
+
+        # Exact powers of two in the last column expose lost tails and values
+        # leaking across rows. Only that column contributes to the product.
+        layer = torch.nn.Linear(3000, 4000, bias=False, dtype=torch.bfloat16, device="cuda")
+        with torch.no_grad():
+            layer.weight.zero_()
+            layer.weight[::2, -1] = 1
+            layer.weight[1::2, -1] = -1
+        x = layer.weight.new_zeros((10, 3000))
+        x[:, -1] = 1
+        reference = x.float() @ layer.weight.float().T
+        for processor in (A4W4_MXFP_dynamic(), A4W4_NVFP_dynamic(),
+                          A8W8_MXFP_dynamic(post_scale=False)):
+            with self.subTest(processor=type(processor).__name__):
+                linear = processor.from_linear(layer, del_orig=False)
+                self.assertEqual(linear.in_features, 3000)
+                self.assertEqual(linear.orig_shape.tolist(), [4000, 3000])
+                torch.testing.assert_close(linear(x).float(), reference)
+
+    def test_invalid_activation_and_width(self):
+        x = torch.ones((3, 96), device="cuda")
+        for fn in (q.scale_activations_mxfp4, q.scale_activations_mxfp8,
+                   q.scale_activations_nvfp4):
+            with self.assertRaisesRegex(ValueError, "pre_activation"):
+                fn(x, pre_activation="unknown")
+            with self.assertRaisesRegex(ValueError, "width"):
+                fn(x[:, :47], pre_activation="silu_and_mul")
+
+
+if __name__ == "__main__":
+    unittest.main()

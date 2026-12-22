@@ -378,6 +378,36 @@ class TestGemLiteLinearTriton(unittest.TestCase):
 
         self.eval(gemlite_linear, ref_fn, tol=5e-3, input_fn=input_fn, _matmul_types=matmul_types)
 
+    @unittest.skipIf(not is_fp8_supported(), "FP8 required")
+    def test_block_scale_edges(self):
+        from gemlite.helper import A8W8_FP8_dynamic, A8W8_INT8_dynamic
+
+        # Only the last column contributes. Distinct row and block scales
+        # expose an incorrect scale index even when the output is finite.
+        for n, k in ((256, 256), (131, 384)):
+            weight = torch.zeros((n, k), dtype=compute_dtype, device=device)
+            weight[:128, -1] = 1
+            weight[128:, -1] = -2
+            for dynamic in (A8W8_FP8_dynamic, A8W8_INT8_dynamic):
+                layer = dynamic(device=device, dtype=compute_dtype, block_quant=True).from_weights(weight)
+                for m in (1, 10, 32):
+                    x = torch.zeros((m, k), device=device, dtype=compute_dtype)
+                    x[:, -1] = torch.arange(1, m + 1, device=device)
+                    expected = x[:, -1:] * weight[:, -1]
+                    for path in matmul_types if m == 1 else ("GEMM", "GEMM_SPLITK"):
+                        with self.subTest(dtype=dynamic.__name__, path=path, m=m, n=n, k=k):
+                            torch.testing.assert_close(layer.forward_manual(x, path), expected)
+
+    def test_packed_splitk_reduction_tail(self):
+        from gemlite.triton_kernels.gemm_splitK_kernels import _reduce_splitk
+
+        for size in (256, 320):
+            partials = torch.arange(4 * size, device=device, dtype=torch.float32).view(4, size)
+            out = torch.full((512,), -1., device=device)
+            _reduce_splitk[((size + 255) // 256,)](partials, out, size, 4, 256)
+            torch.testing.assert_close(out[:size], partials.sum(0))
+            self.assertTrue((out[size:] == -1).all())
+
     def test_low_bit_small_group_gemv_routing(self):
         from gemlite.core import get_default_gemv
 

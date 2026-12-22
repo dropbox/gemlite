@@ -17,11 +17,73 @@ triton.set_allocator(alloc_fn)
 
 
 @triton.jit
+def tile_mask(rows, cols, height, width, EVEN_ROWS: tl.constexpr, EVEN_COLS: tl.constexpr):
+    """Omit each bounds check independently for full tiles."""
+    if EVEN_ROWS and EVEN_COLS:
+        return None
+    elif EVEN_ROWS:
+        return tl.broadcast_to(cols[None, :] < width, (rows.shape[0], cols.shape[0]))
+    elif EVEN_COLS:
+        return tl.broadcast_to(rows[:, None] < height, (rows.shape[0], cols.shape[0]))
+    else:
+        return (rows[:, None] < height) & (cols[None, :] < width)
+
+
+@triton.jit
+def pre_activation_function(x, pre_activation: tl.constexpr, up_ptrs=None, mask=None):
+    """Apply a compile-time activation to a tile before quantization.
+
+    Gated activations read the second half of a concatenated [gate, up] input.
+    Round once to the input dtype as if the activation had been materialized.
+    """
+    if pre_activation == "none":
+        return x
+    elif pre_activation == "silu":
+        gate = x.to(tl.float32)
+        return (gate * tl.sigmoid(gate)).to(x.dtype)
+    elif pre_activation == "silu_and_mul":
+        gate = x.to(tl.float32)
+        up = tl.load(up_ptrs, mask=mask, other=None if mask is None else 0.).to(tl.float32)
+        return (gate * tl.sigmoid(gate) * up).to(x.dtype)
+    else:
+        tl.static_assert(False, "Unsupported pre_activation")
+
+
+@triton.jit
 def load_ptr(ptrs, mask, eviction_policy, apply_mask: tl.constexpr, other=0.):
     if apply_mask:
         return tl.load(ptrs, mask=mask, other=other, eviction_policy=eviction_policy)
     else:
         return tl.load(ptrs, eviction_policy=eviction_policy)
+
+
+@triton.jit
+def group_mask(group, cols, num_groups, n, EVEN_K: tl.constexpr, EVEN_N: tl.constexpr):
+    """Group indices can be scalar or a column of per-element indices."""
+    if EVEN_K and EVEN_N:
+        return None
+    elif EVEN_K:
+        return cols[None, :] < n
+    elif EVEN_N:
+        return group < num_groups
+    else:
+        return (group < num_groups) & (cols[None, :] < n)
+
+
+@triton.jit
+def load_block_scales(a_ptrs, b_ptr, rows, m, group, num_groups, eviction_policy: tl.constexpr,
+                      EVEN_M: tl.constexpr, EVEN_K: tl.constexpr):
+    """One activation scale per row and one weight scale per block."""
+    if EVEN_K:
+        a = load_ptr(a_ptrs, rows < m, eviction_policy, not EVEN_M)
+        b = tl.load(b_ptr, eviction_policy=eviction_policy)
+    else:
+        valid = group < num_groups
+        mask = valid if EVEN_M else (rows < m) & valid
+        a = tl.load(a_ptrs, mask=mask, other=0., eviction_policy=eviction_policy)
+        b = tl.load(b_ptr, mask=valid, other=0., eviction_policy=eviction_policy)
+    return a, b
+
 
 @triton.jit
 def swizzle_tile_v1(pid, M, N, BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_N: tl.constexpr, GROUP_SIZE_M: tl.constexpr):
@@ -188,9 +250,8 @@ def gemm_m_bucket(m, input_dtype):
 def mx_config_key(key, a_dtype, use_5d_scales):
     # A16W4 and A4W4 NVFP4 share a weight type ID. Their A tiles have
     # different footprints, so do not reuse packed activation configs.
-    if key[5] == DType.NVFP4.value * 100 + 4 and a_dtype in (tl.bfloat16, tl.float16):
-        dtype = torch.bfloat16 if a_dtype == tl.bfloat16 else torch.float16
-        return (*key, str(dtype), use_5d_scales)
+    if key[5] == DType.NVFP4.value * 100 + 4 and a_dtype in ("torch.bfloat16", "torch.float16"):
+        return (*key, a_dtype, use_5d_scales)
     return key
 
 

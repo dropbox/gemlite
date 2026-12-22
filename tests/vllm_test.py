@@ -13,7 +13,7 @@ pytest.importorskip("vllm")
 
 from compressed_tensors.quantization import QuantizationArgs
 from gemlite.vllm import backend
-from gemlite.vllm.schemes import GemliteCTWNA16Int, GemliteNvFp4LinearMethod, _fp8_channel_scales, _mxfp4_scales
+from gemlite.vllm.schemes import GemliteCTWNA16Int, GemliteNvFp4LinearMethod, _fp8_channel_scales, _mx_scales
 from vllm.config import VllmConfig, set_current_vllm_config
 from vllm.model_executor.layers.linear import LinearBase, UnquantizedLinearMethod
 from vllm.model_executor.layers.quantization import modelopt
@@ -151,6 +151,64 @@ def test_compressed_tensor_fp8_activation_mode(monkeypatch, routing_layer, toggl
     assert type(scheme).__name__ == expected
 
 
+@pytest.mark.skipif(backend.GemliteCTW8A8Mxfp8 is None, reason="vLLM lacks the MXFP8 loader")
+@pytest.mark.parametrize("toggle,dynamic,expected", [
+    ("A8W8_MXFP_DYNAMIC", True, "GemliteCTW8A8Mxfp8"),
+    ("A8W8_FP8_DYNAMIC", True, "CompressedTensorsW8A8Mxfp8"),
+    ("A8W8_MXFP_DYNAMIC", False, "CompressedTensorsW8A8Mxfp8"),
+])
+def test_compressed_tensor_mxfp8_routing(monkeypatch, routing_layer, toggle, dynamic, expected):
+    monkeypatch.setattr(backend, "_ENABLED", {toggle})
+    args = dict(num_bits=8, type="float", strategy="group", symmetric=True,
+                group_size=32, scale_dtype=torch.uint8)
+    weights = QuantizationArgs(**args)
+    inputs = QuantizationArgs(**args, dynamic=dynamic)
+    config = backend._build_overrides()["compressed-tensors"].from_config({
+        "format": "mixed-precision", "ignore": [],
+        "config_groups": {"group_0": {"targets": ["Linear"],
+            "weights": weights.model_dump(mode="json"),
+            "input_activations": inputs.model_dump(mode="json")}},
+    })
+    scheme = config._get_scheme_from_parts(weights, inputs, format="mixed-precision", layer_name="proj")
+    assert type(scheme).__name__ == expected
+
+
+@pytest.mark.skipif(backend.GemliteCTW8A8Mxfp8 is None, reason="vLLM lacks the MXFP8 loader")
+def test_mxfp8_rejects_incomplete_scale_groups():
+    layer = torch.nn.Module()
+    layer.register_buffer("weight", torch.empty(16, 64, dtype=torch.float8_e4m3fn))
+    layer.register_buffer("weight_scale", torch.empty(16, 1, dtype=torch.uint8))
+    with pytest.raises(ValueError, match="Invalid MXFP8"):
+        backend.GemliteCTW8A8Mxfp8().process_weights_after_loading(layer)
+
+
+@pytest.mark.skipif(
+    backend.GemliteCTW8A8Mxfp8 is None or not torch.cuda.is_available()
+    or torch.version.hip or torch.cuda.get_device_capability() < (10, 0),
+    reason="Requires vLLM MXFP8 and NVIDIA Blackwell or newer",
+)
+def test_mxfp8_packed_weights(monkeypatch, tmp_path):
+    from gemlite.vllm import common
+
+    monkeypatch.setattr(common, "CACHE_FILE", str(tmp_path / "cache.json"))
+    layer = torch.nn.Module()
+    layer.params_dtype = torch.bfloat16
+    weights = torch.ones((256, 256), device="cuda").to(torch.float8_e4m3fn)
+    # One E8M0 scale for each group of 32 input columns.
+    scales = torch.arange(123, 131, device="cuda", dtype=torch.uint8).expand(256, 8).contiguous()
+    layer.register_buffer("weight", weights)
+    layer.register_buffer("weight_scale", scales)
+    scheme = backend.GemliteCTW8A8Mxfp8()
+    scheme.process_weights_after_loading(layer)
+    assert layer.weight is None and layer.weight_scale is None
+    assert layer.requires_unquantized_input
+    expected = scales.view(torch.float8_e8m0fnu).float().sum(1) * 32
+    for m in (1, 64):
+        x = torch.ones((m, 256), device="cuda", dtype=layer.params_dtype)
+        actual = scheme.apply_weights(layer, x)
+        torch.testing.assert_close(actual.float(), expected.expand(m, -1))
+
+
 @pytest.mark.parametrize("scales,widths,expected", [
     ([2.0], [4], [2.0, 2.0, 2.0, 2.0]),
     ([1.0, 2.0, 3.0, 4.0], [4], [1.0, 2.0, 3.0, 4.0]),
@@ -176,18 +234,18 @@ def test_fp8_scales_reject_unmatched_shards():
 
 
 @pytest.mark.parametrize("typed", [False, True])
-def test_mxfp4_scale_bytes_preserve_physical_scale(typed):
+def test_mx_scale_bytes_preserve_physical_scale(typed):
     encoded = torch.tensor([118, 127, 130], dtype=torch.uint8)
     scale = encoded.view(torch.float8_e8m0fnu) if typed else encoded
     layer = torch.nn.Module()
     layer.register_buffer("weight_scale", scale)
-    decoded = _mxfp4_scales(layer)
+    decoded = _mx_scales(layer)
     assert decoded.dtype == torch.float8_e8m0fnu
     torch.testing.assert_close(decoded.float(), torch.tensor([2 ** -9, 1.0, 8.0]))
 
 
-def test_mxfp4_rejects_nvfp4_scale_format():
+def test_mx_rejects_nvfp4_scale_format():
     layer = torch.nn.Module()
     layer.register_buffer("weight_scale", torch.tensor([1.0]).to(torch.float8_e4m3fn))
-    with pytest.raises(ValueError, match="Unsupported MXFP4"):
-        _mxfp4_scales(layer)
+    with pytest.raises(ValueError, match="Unsupported MX"):
+        _mx_scales(layer)

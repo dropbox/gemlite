@@ -391,12 +391,12 @@ def gemm_INT_kernel(
     offs_bk = offs_k
 
     b_ptrs  = b_ptr + ((offs_bk[:, None] // elements_per_sample) * stride_bk + offs_bn[None, :] * stride_bn) 
-    b_mask  = ((offs_bk[:, None] < K) & (offs_bn[None, :] < N))
+    b_mask = tile_mask(offs_bk, offs_bn, K, N, EVEN_K, EVEN_N)
     q_shift = ((offs_bk % elements_per_sample) * W_nbits).to(tl.int32)[:, None] 
 
     #Inputs
     a_ptrs  = a_ptr + (offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak)  
-    a_mask  = ((offs_am[:, None] < M) & (offs_ak[None, :] < K))
+    a_mask = tile_mask(offs_am, offs_ak, M, K, EVEN_M, EVEN_K)
     
     #Meta data stuff
     scales_ptrs = scales_ptr + offs_bn[None, :] * stride_meta_n
@@ -435,7 +435,7 @@ def gemm_INT_kernel(
                 apply_meta_mask: tl.constexpr = not EVEN_N
             elif group_size < BLOCK_SIZE_K:
                 k_m = offs_bk[:, None] // group_size
-                meta_mask = (offs_bn[None, :] < N) & (k_m < (K // group_size))
+                meta_mask = group_mask(k_m, offs_bn, K // group_size, N, EVEN_K, EVEN_N)
                 apply_meta_mask: tl.constexpr = not (EVEN_N and EVEN_K)
             else:
                 k_m = (k * stride_mul).to(tl.int32)
@@ -466,9 +466,16 @@ def gemm_INT_kernel(
         
         #INT Block-quant (mode==5): load per-block activation/weight fp32 scales before the dot.
         if channel_scale_mode == 5:
-            k_m = k // K_PER_SCALE
-            scales_a = tl.load(scales_a_ptrs + k_m * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
-            scales_b = tl.load(scales_b_base_ptr + k_m * stride_meta_g, eviction_policy=meta_evict_policy)
+            # A regular GEMM never launches a tile past K. Advance the scale
+            # pointers with the inputs when each tile consumes one scale block.
+            k_m = 0 if K_PER_SCALE == 1 else k // K_PER_SCALE
+            scales_a, scales_b = load_block_scales(
+                scales_a_ptrs + k_m * stride_meta_a_g, scales_b_base_ptr + k_m * stride_meta_g,
+                offs_am, M, k_m, tl.cdiv(K, block_quant_size), meta_evict_policy, EVEN_M, True,
+            )
+            if K_PER_SCALE == 1:
+                scales_a_ptrs += stride_meta_a_g
+                scales_b_base_ptr += stride_meta_g
 
         #Dot
         if channel_scale_mode == 5:
@@ -485,17 +492,9 @@ def gemm_INT_kernel(
         offs_bk += BLOCK_SIZE_K
 
         if not EVEN_K:
-            if EVEN_M:
-                a_mask = tl.broadcast_to((offs_ak[None, :] < K), [BLOCK_SIZE_M, BLOCK_SIZE_K])
-            else:
-                a_mask = ((offs_am[:, None] < M) & (offs_ak[None, :] < K))
-            if EVEN_N:
-                b_mask = tl.broadcast_to((offs_bk[:, None] < K), [BLOCK_SIZE_K, BLOCK_SIZE_N])
-            else:
-                b_mask = ((offs_bk[:, None] < K) & (offs_bn[None, :] < N))
+            a_mask = tile_mask(offs_am, offs_ak, M, K, EVEN_M, EVEN_K)
+            b_mask = tile_mask(offs_bk, offs_bn, K, N, EVEN_K, EVEN_N)
 
-    #############################################################################################################
-    #Channel-wise scaling
     if channel_scale_mode == 1 or channel_scale_mode == 3:
         scales_b = load_ptr(scales_ptr + offs_bn, offs_bn < N, meta_evict_policy, not EVEN_N, other=1)
 
@@ -516,10 +515,7 @@ def gemm_INT_kernel(
     offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     offs_cn = tl.max_contiguous(tl.multiple_of(offs_cn, BLOCK_SIZE_N), BLOCK_SIZE_N)
     c_ptrs  = c_ptr + (offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn)
-    if EVEN_M and EVEN_N:
-        tl.store(c_ptrs, acc)
-    else:
-        tl.store(c_ptrs, acc, mask=(offs_cm[:, None] < M) & (offs_cn[None, :] < N))
+    tl.store(c_ptrs, acc, mask=tile_mask(offs_cm, offs_cn, M, N, EVEN_M, EVEN_N))
 
 @triton.autotune(
     configs = get_autotune_config(),
@@ -587,7 +583,7 @@ def gemm_MX_kernel(
     pid_m, pid_n = swizzle_tile(pid, M, N, BLOCK_SIZE_M, BLOCK_SIZE_N, GROUP_SIZE_M)
     num_pid_k = tl.cdiv(K, BLOCK_SIZE_K)
 
-    a_ptr_dtype: tl.constexpr = input_dtype
+    a_ptr_dtype: tl.constexpr = a_ptr.dtype.element_ty
     if(a_ptr_dtype == tl.float16):
         a_dtype: tl.constexpr = "fp16"
         elements_per_sample_a: tl.constexpr = 1
@@ -613,7 +609,7 @@ def gemm_MX_kernel(
     if not use_tma:
         offs_am = tl.max_contiguous(tl.multiple_of(offs_am, BLOCK_SIZE_M), BLOCK_SIZE_M)
     a_ptrs  = a_ptr + (offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak)
-    a_mask  = ((offs_am[:, None] < M) & (offs_ak[None, :] < K // elements_per_sample_a))
+    a_mask = tile_mask(offs_am, offs_ak, M, K // elements_per_sample_a, EVEN_M, EVEN_K)
 
     #B
     BLOCK_SIZE_K_B: tl.constexpr = BLOCK_SIZE_K // elements_per_sample
@@ -627,7 +623,7 @@ def gemm_MX_kernel(
     else:
         offs_bn_load = offs_bn
     b_ptrs = b_ptr + offs_bk[:, None] * stride_bk + offs_bn_load[None, :] * stride_bn
-    b_mask = ((offs_bk[:, None] < (K // elements_per_sample)) & (offs_bn[None, :] < N))
+    b_mask = tile_mask(offs_bk, offs_bn, K // elements_per_sample, N, EVEN_K, EVEN_N)
 
     #Scales
     stride_mul: tl.constexpr = BLOCK_SIZE_K / group_size
@@ -707,13 +703,13 @@ def gemm_MX_kernel(
             scale_b_raw = tl.load_tensor_descriptor(scales_b_5d_desc, [0, pid_n * rep_n, k * rep_k, 0, 0])
             scales_b = scale_b_raw.reshape(rep_n, rep_k, 32, 4, 4).trans(0, 3, 2, 1, 4).reshape(BLOCK_SIZE_N, BLOCK_SIZE_K_S)
         else:
-            scale_b_mask = (offs_n_b_scales[:, None] < N) & ((offs_k_scales[None, :] + k_m) < (K // group_size))
+            scale_b_mask = tile_mask(offs_n_b_scales, offs_k_scales + k_m,
+                                     N, K // group_size, EVEN_N, EVEN_K)
             scales_b = load_ptr(scales_b_ptrs + k_m * stride_meta_g, scale_b_mask, meta_evict_policy, not (EVEN_N and EVEN_K))
         
         if(channel_scale_mode == 4):
-            scale_a_mask_m = (offs_am[:, None] < M) if not EVEN_M else True
-            scale_a_mask_k = ((offs_k_scales[None, :] + k_m) < (K // group_size)) if not EVEN_K else True
-            scale_a_mask = scale_a_mask_m & scale_a_mask_k
+            scale_a_mask = tile_mask(offs_am, offs_k_scales + k_m,
+                                     M, K // group_size, EVEN_M, EVEN_K)
             scales_a = load_ptr(scales_a_ptrs + k_m * stride_meta_a_g, scale_a_mask, meta_evict_policy, not (EVEN_M and EVEN_K))
         # Native BF16 is unscaled. A synthetic scale of one can force a
         # redundant multiply and shared-memory round trip before the MMA.
@@ -732,14 +728,8 @@ def gemm_MX_kernel(
             offs_bk += BLOCK_SIZE_K_B
 
             if not EVEN_K:
-                if EVEN_M:
-                    a_mask = tl.broadcast_to((offs_ak[None, :] < (K // elements_per_sample_a)), [BLOCK_SIZE_M, BLOCK_SIZE_K_A])
-                else:
-                    a_mask = ((offs_am[:, None] < M) & (offs_ak[None, :] < (K // elements_per_sample_a)))
-                if EVEN_N:
-                    b_mask = tl.broadcast_to((offs_bk[:, None] < (K // elements_per_sample)), [BLOCK_SIZE_K_B, BLOCK_SIZE_N])
-                else:
-                    b_mask = ((offs_bk[:, None] < (K // elements_per_sample)) & (offs_bn[None, :] < N))
+                a_mask = tile_mask(offs_am, offs_ak, M, K // elements_per_sample_a, EVEN_M, EVEN_K)
+                b_mask = tile_mask(offs_bk, offs_bn, K // elements_per_sample, N, EVEN_K, EVEN_N)
 
     #NVFP4 meta-scale
     if(group_size == 16):
@@ -760,11 +750,9 @@ def gemm_MX_kernel(
         offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
         offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
         offs_cn = tl.max_contiguous(tl.multiple_of(offs_cn, BLOCK_SIZE_N), BLOCK_SIZE_N)
-        c_ptrs  = c_ptr + (offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn)
-        if EVEN_M and EVEN_N:
-            tl.store(c_ptrs, acc)
-        else:
-            tl.store(c_ptrs, acc, mask=(offs_cm[:, None] < M) & (offs_cn[None, :] < N))
+        # A large vocabulary projection can span more than 2**31 elements.
+        c_ptrs = c_ptr + offs_cm[:, None].to(tl.int64) * stride_cm + offs_cn[None, :] * stride_cn
+        tl.store(c_ptrs, acc, mask=tile_mask(offs_cm, offs_cn, M, N, EVEN_M, EVEN_N))
     
 
 PRINTED = False
@@ -812,7 +800,8 @@ def gemm_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x
         stride_meta_a_m, stride_meta_a_g,
         0 if use_5d_scales else scales.stride(0), 0 if use_5d_scales else scales.stride(1),
         load_scales_as_block = load_scales_as_block,
-        input_dtype  = TORCH_DTYPE_TO_TRITON[x.dtype] if load_scales_as_block else DTYPE_TO_TRITON[input_dtype],
+        # MX includes this field in Triton's JSON-serialized autotune key.
+        input_dtype  = str(x.dtype) if load_scales_as_block else DTYPE_TO_TRITON[input_dtype],
         output_dtype = TORCH_DTYPE_TO_TRITON[output.dtype],
         acc_dtype    = DTYPE_TO_TRITON[acc_dtype],
         meta_dtype   = DTYPE_TO_TRITON[meta_dtype],

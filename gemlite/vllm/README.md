@@ -106,6 +106,7 @@ restrict.
 | `A8W8_FP8_DYNAMIC`   | FP8 dynamic (DeepSeek 128×128 block, per-tensor, per-channel) |
 | `A16W8_FP8`          | FP8 weight-only per-channel, dynamic activations     |
 | `A4W4_NVFP_DYNAMIC`  | NVFP4 W4A4 (ModelOpt and compressed-tensors)         |
+| `A8W8_MXFP_DYNAMIC`  | MXFP8 weights and dynamic MXFP8 activations (compressed-tensors, groups of 32) |
 | `A4W4_MXFP_DYNAMIC`  | MXFP4 dynamic                                        |
 | `A16W4_MXFP`         | MXFP4 weight-only (compressed-tensors)               |
 | `A16W8_INT8`         | INT8 weight-only                                     |

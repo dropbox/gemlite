@@ -74,7 +74,7 @@ from .common import load_cache
 from .schemes import (
     GemliteAwqLinearMethod, GemliteCTW4A4Fp4, GemliteCTW4A4Mxfp4,
     GemliteCTW4A8Mxfp4, GemliteCTW4A16Fp4, GemliteCTW4A16Mxfp4, GemliteCTW8A8Fp8,
-    GemliteCTW8A16Fp8,
+    GemliteCTW8A16Fp8, GemliteCTW8A8Mxfp8,
     GemliteCTW8A8Int8, GemliteCTWNA16Int,
     GemliteFp8BlockLinearMethod, GemliteFp8PerTensorLinearMethod,
     GemliteA16W4GroupLinearMethod, GemliteGGUFLinearMethod,
@@ -109,6 +109,10 @@ def _register_vllm_env_vars() -> None:
     if not isinstance(registry, dict):
         return
 
+    # The default enable list is implicit. Adding a scheme changes the graph
+    # even when all four user-facing environment variables stay the same.
+    registry.setdefault("VLLM_GEMLITE_SUPPORTED_SCHEMES", lambda: sorted(SUPPORTED))
+
     for name, default in _VLLM_ENV_DEFAULTS.items():
         registry.setdefault(
             name,
@@ -124,6 +128,7 @@ SUPPORTED = {
     "A16W8_FP8",            # FP8 weight-only per-channel
     "A16W8_INT8",           # INT8 weight-only
     "A8W8_INT8_DYNAMIC",    # INT8 dynamic
+    "A8W8_MXFP_DYNAMIC",    # MXFP8 dynamic (compressed-tensors)
     "A4W4_NVFP_DYNAMIC",    # NVFP4 (ModelOpt + compressed-tensors)
     "A8W4_MXFP_DYNAMIC",    # MXFP4 weights + dynamic MXFP8 activations
     "A4W4_MXFP_DYNAMIC",    # MXFP4 dynamic
@@ -199,6 +204,13 @@ class GemliteCompressedTensorsConfig(CompressedTensorsConfig):
 
     def _get_scheme_from_parts(self, weight_quant, input_quant,
                                output_quant=None, format=None, layer_name=None):
+        if ("A8W8_MXFP_DYNAMIC" in _ENABLED
+                and GemliteCTW8A8Mxfp8 is not None
+                and hasattr(self, "_is_mxfp8")
+                and self._is_mxfp8(weight_quant)
+                and input_quant is not None and input_quant.dynamic
+                and self._is_mxfp8(input_quant)):
+            return GemliteCTW8A8Mxfp8()
         if self._is_nvfp4_format(weight_quant) and input_quant is None:
             if _ENABLED & {"A16W4_MXFP", "A4W4_NVFP_DYNAMIC"}:
                 return GemliteCTW4A16Fp4()
@@ -459,7 +471,7 @@ def _build_overrides() -> dict[str, type]:
         o["fp8"] = GemliteFp8Config
     if "A4W4_NVFP_DYNAMIC" in _ENABLED:
         o["modelopt_fp4"] = GemliteModelOptNvFp4Config
-    if _ENABLED & {"A8W8_FP8_DYNAMIC", "A8W8_INT8_DYNAMIC",
+    if _ENABLED & {"A8W8_FP8_DYNAMIC", "A8W8_INT8_DYNAMIC", "A8W8_MXFP_DYNAMIC",
                    "A16W8_FP8", "A16W8_INT8",
                    "A4W4_NVFP_DYNAMIC", "A8W4_MXFP_DYNAMIC", "A4W4_MXFP_DYNAMIC",
                    "A16W4_MXFP", "A16W4_HQQ_INT", "A16W8_HQQ_INT"}:
