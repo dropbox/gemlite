@@ -176,6 +176,116 @@ def estimate_shared_memory_per_block(block_size_m, block_size_n, block_size_k, a
         estimated_smem = (a_smem + b_smem) * max(num_stages - 1, 1)
     return estimated_smem
 
+def gemm_m_bucket(m, input_dtype):
+    # NVFP4 uses a different search starting at 32. Keep 25-31 separate
+    # so the first call in either range cannot dictate the other's tile.
+    bucket = get_closest_m(m)
+    if input_dtype == DType.NVFP4.value and m < 32 and bucket == 32:
+        return 31
+    return bucket
+
+
+def use_nvfp4_decode_pruner(nargs, kwargs, setting):
+    return (setting == 'fast' and not IS_HIP and 32 <= nargs['M'] <= 64
+            and kwargs['load_scales_as_block'] and not kwargs['use_5d_scales']
+            and nargs['group_size'] == 16 and nargs['elements_per_sample'] == 2
+            and kwargs['channel_scale_mode'] == 4 and nargs['a_ptr'].dtype == torch.uint8)
+
+
+def prune_nvfp4_decode(configs, nargs, *, split_k):
+    """Fast search for row-major FP4 activations and weights, 32-64 rows."""
+    m, n, k = nargs['M'], nargs['N'], nargs['K']
+    device = nargs['a_ptr'].device.index
+    sm_count = torch.cuda.get_device_properties(device).multi_processor_count
+    smem_limit = driver.active.utils.get_device_properties(device)['max_shared_mem']
+
+    # Normalize M and ignore A_load_order, which only the integer kernels use.
+    # TMA's N >= 128 constraint does not apply to this scale layout.
+    max_bn = max(16, next_power_of_2(n))
+    max_bk = max(64, next_power_of_2(k))
+    candidates = []
+    min_bm, max_bm = (16, 32) if m == 32 else (32, 64)
+    for cfg in configs:
+        args = cfg.kwargs
+        bm = min(max(args['BLOCK_SIZE_M'], min_bm), max_bm)
+        bn = next_power_of_2(min(n, args['BLOCK_SIZE_N']))
+        bk = max(64, next_power_of_2(min(k, args['BLOCK_SIZE_K'])))
+        candidates.append((bm, bn, bk, cfg.num_warps, cfg.num_stages, args.get('SPLIT_K', 1)))
+
+    # Also test long K tiles and more independent output tiles.
+    if m == 32:
+        candidates.extend([(16, 32, 256, 1, 5, 1), (16, 32, 512, 1, 3, 1),
+                           (32, 64, 256, 4, 2, 1), (32, 64, 512, 4, 3, 1),
+                           (32, 128, 512, 8, 3, 1)])
+    else:
+        candidates.extend([(32, 64, 512, 4, 3, 1), (32, 64, 512, 4, 4, 1),
+                           (64, 64, 256, 4, 2, 1), (64, 64, 512, 4, 3, 1),
+                           (32, 128, 512, 4, 3, 1), (32, 128, 256, 4, 2, 1)])
+
+    seen = set()
+    for bm, bn, bk, warps, stages, requested in candidates:
+        if bn > max_bn or bk > max_bk:
+            continue
+        while stages > 1 and estimate_shared_memory_per_block(
+            bm, bn, bk, nargs['a_sizeof'], nargs['b_sizeof'], stages, 2, 16, True
+        ) > smem_limit:
+            stages -= 1
+
+        # Compare split and unsplit execution on the same tile. Avoid atomics
+        # when the output grid already provides at least one CTA per SM.
+        blocks = triton.cdiv(m, bm) * triton.cdiv(n, bn)
+        if requested == 1 or blocks >= sm_count:
+            splits = (1,)
+        elif bm == 32 and bn >= 64 and bk >= 256:
+            # Reuse the same tile for the split comparison on long K tiles.
+            splits = (1, 2, requested)
+        else:
+            splits = (requested,)
+        for parts in splits:
+            key = (bm, bn, bk, warps, stages, parts)
+            if key in seen or parts > triton.cdiv(k, bk):
+                continue
+            seen.add(key)
+            params = dict(BLOCK_SIZE_M=bm, BLOCK_SIZE_N=bn, BLOCK_SIZE_K=bk,
+                          GROUP_SIZE_M=8, A_load_order=0, NUM_STAGES=stages)
+            if split_k:
+                params['SPLIT_K'] = parts
+            else:
+                # Match split-K's cache hints for repeated activations and streamed weights.
+                params.update(a_evict='evict_last', b_evict='evict_first',
+                              meta_evict_policy='evict_first')
+            yield triton.Config(params, num_warps=warps, num_stages=stages,
+                                pre_hook=init_to_zero('c_ptr') if parts > 1 else None)
+
+
+def nvfp4_decode_configs(nargs, kwargs, autotune_setting, *, split_k):
+    """Try narrow column tiles to expose parallelism without a split-K reduction."""
+    if (IS_HIP or autotune_setting not in ('fast', 'max')
+            or not kwargs['load_scales_as_block'] or kwargs['use_5d_scales']
+            or nargs['M'] > 16 or nargs['group_size'] != 16
+            or nargs['elements_per_sample'] != 2 or kwargs['channel_scale_mode'] != 4
+            or nargs['a_ptr'].dtype != torch.uint8):
+        return
+
+    device = nargs['a_ptr'].device.index
+    smem_limit = driver.active.utils.get_device_properties(device)['max_shared_mem']
+    for bn, warps, stages in ((16, 1, 4), (32, 4, 4), (64, 4, 2)):
+        for bk in (256, 512):
+            if bn > nargs['N'] or bk > nargs['K']:
+                continue
+            smem = estimate_shared_memory_per_block(
+                16, bn, bk, nargs['a_sizeof'], nargs['b_sizeof'], stages,
+                nargs['elements_per_sample'], nargs['group_size'], True,
+            )
+            if smem > smem_limit:
+                continue
+            params = dict(BLOCK_SIZE_M=16, BLOCK_SIZE_N=bn, BLOCK_SIZE_K=bk,
+                          GROUP_SIZE_M=8, A_load_order=0, NUM_STAGES=stages)
+            if split_k:
+                params['SPLIT_K'] = 1
+            yield triton.Config(params, num_warps=warps, num_stages=stages)
+
+
 def gpu_supports_bfloat16_atomicadd():
     #Triton tl.atomic_add doens't support bfloat16 on older GPUs.
     return (GPU_COMPUTE_CAPABILITY >= 9) and GEMLITE_USE_NATIVE_ATOMIC_BFP16

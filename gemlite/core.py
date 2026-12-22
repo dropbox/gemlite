@@ -83,7 +83,9 @@ def cache_kernel_config(kernel, num_keys):
     if(len(kernel_cache) > 0):
         for k in kernel_cache:
             key    = list(k[:num_keys])
-            key[0] = utils.get_closest_m(key[0]) #restrict batch-size
+            # GEMM already passed its bucket, including the NVFP4 boundary.
+            if kernel.keys[0] != 'M_CLOSEST':
+                key[0] = utils.get_closest_m(key[0])
             key    = tuple(key)
             k_config[str(key)] = kernel_cache[k].all_kwargs()
     return k_config

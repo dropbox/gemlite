@@ -944,20 +944,13 @@ def scale_activations_mxfp8_triton_kernel_v3(
     pid_m = tl.program_id(0)
     pid_k = tl.program_id(1)
     
-    tensor_block_ptr = tl.make_block_ptr(
-        base=tensor_ptr, shape=(M, K), strides=(stride_m_t, stride_k_t),
-        offsets=(pid_m * BLOCK_SIZE_M, pid_k * GROUP_SIZE),
-        block_shape=(BLOCK_SIZE_M, GROUP_SIZE), order=(1, 0)
-    )
-    
-    out_block_ptr = tl.make_block_ptr(
-        base=out_ptr, shape=(M, K), strides=(stride_m_o, stride_k_o),
-        offsets=(pid_m * BLOCK_SIZE_M, pid_k * GROUP_SIZE),
-        block_shape=(BLOCK_SIZE_M, GROUP_SIZE), order=(1, 0)
-    )
+    offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+    offs_k = pid_k * GROUP_SIZE + tl.arange(0, GROUP_SIZE)
+    mask_m = offs_m < M
+    mask = mask_m[:, None] & (offs_k[None, :] < K)
+    tensor_ptrs = tensor_ptr + offs_m[:, None] * stride_m_t + offs_k[None, :] * stride_k_t
+    tensor = tl.load(tensor_ptrs, mask=mask, other=0.0).to(tl.float32)
 
-    tensor = tl.load(tensor_block_ptr, boundary_check=(0, 1), padding_option="zero").to(tl.float32)
-    
     abs_max = tl.max(tl.abs(tensor), axis=1, keep_dims=True)
     scales, scales_log2 = next_power_of_2_triton(abs_max / max_val, eps_exp)
 
@@ -965,10 +958,9 @@ def scale_activations_mxfp8_triton_kernel_v3(
     out = tl.clamp(out, min=min_val, max=max_val)
     out = out.to(out_ptr.dtype.element_ty)
 
-    tl.store(out_block_ptr, out, boundary_check=(0, 1))
+    out_ptrs = out_ptr + offs_m[:, None] * stride_m_o + offs_k[None, :] * stride_k_o
+    tl.store(out_ptrs, out, mask=mask)
 
-    offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-    mask_m = offs_m < M
     scales_ptrs = scales_ptr + (offs_m * stride_m_s + pid_k * stride_k_s)    
     tl.store(scales_ptrs, tl.reshape(scales_log2, (BLOCK_SIZE_M, )), mask=mask_m)
 
@@ -983,6 +975,8 @@ def scale_activations_mxfp8_triton_v3(
     tensor = tensor.contiguous()
     tensor = tensor.view(-1, tensor.shape[-1])
     M, K = tensor.shape
+    if K % group_size:
+        raise ValueError(f"MXFP8 requires K divisible by {group_size}, got {K}")
 
     pad_m = (group_size - M % group_size) % group_size
     M_padded = M + pad_m
@@ -1046,20 +1040,11 @@ def scale_activations_mxfp8_triton_kernel_v4(
         offs_m = tile_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
         m_mask = offs_m < M
 
-        tensor_bp = tl.make_block_ptr(
-            tensor_ptr, (M, K), (stride_m_t, stride_k_t),
-            (tile_m * BLOCK_SIZE_M, 0),
-            (BLOCK_SIZE_M, BLOCK_SIZE_K), order=(1, 0)
-        )
-        out_bp = tl.make_block_ptr(
-            out_ptr, (M, K), (stride_m_o, stride_k_o),
-            (tile_m * BLOCK_SIZE_M, 0),
-            (BLOCK_SIZE_M, BLOCK_SIZE_K), order=(1, 0)
-        )
-
         for k_start in range(0, K, BLOCK_SIZE_K):
-            # Load [BLOCK_M, BLOCK_K]
-            tensor = tl.load(tensor_bp, boundary_check=(0, 1), padding_option="zero").to(tl.float32)
+            offs_k = k_start + tl.arange(0, BLOCK_SIZE_K)
+            mask = m_mask[:, None] & (offs_k[None, :] < K)
+            tensor_ptrs = tensor_ptr + offs_m[:, None] * stride_m_t + offs_k[None, :] * stride_k_t
+            tensor = tl.load(tensor_ptrs, mask=mask, other=0.0).to(tl.float32)
 
             # Reshape to [BLOCK_M * GROUPS_PER_BLOCK, GROUP_SIZE] for group-wise reduction
             tensor_flat = tl.reshape(tensor, (FLAT_M, GROUP_SIZE))
@@ -1075,7 +1060,8 @@ def scale_activations_mxfp8_triton_kernel_v4(
 
             # Reshape back to [BLOCK_M, BLOCK_K] and store
             out = tl.reshape(out, (BLOCK_SIZE_M, BLOCK_SIZE_K))
-            tl.store(out_bp, out, boundary_check=(0, 1))
+            out_ptrs = out_ptr + offs_m[:, None] * stride_m_o + offs_k[None, :] * stride_k_o
+            tl.store(out_ptrs, out, mask=mask)
 
             # Store scales: [FLAT_M] → [BLOCK_M, GROUPS_PER_BLOCK]
             scales_2d = tl.reshape(scales_log2, (BLOCK_SIZE_M, GROUPS_PER_BLOCK))
@@ -1089,10 +1075,7 @@ def scale_activations_mxfp8_triton_kernel_v4(
                 scales_2d, mask=(offs_m[:, None] < M_padded) & g_mask[None, :]
             )
 
-            tensor_bp = tl.advance(tensor_bp, (0, BLOCK_SIZE_K))
-            out_bp = tl.advance(out_bp, (0, BLOCK_SIZE_K))
-
-# ersistent 1D grid, processes multiple K-groups per iteration via reshape
+# Persistent 1D grid, processes multiple K-groups per iteration via reshape
 def scale_activations_mxfp8_triton_v4(
     tensor: torch.Tensor, w_dtype: torch.dtype = torch.float8_e4m3fn
 ) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -1103,6 +1086,8 @@ def scale_activations_mxfp8_triton_v4(
     tensor = tensor.contiguous()
     tensor = tensor.view(-1, tensor.shape[-1])
     M, K = tensor.shape
+    if K % group_size:
+        raise ValueError(f"MXFP8 requires K divisible by {group_size}, got {K}")
 
     pad_m = (group_size - M % group_size) % group_size
     M_padded = M + pad_m

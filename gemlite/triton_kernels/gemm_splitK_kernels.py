@@ -29,9 +29,12 @@ def kernel_config_pruner(configs, nargs, **kwargs):
     load_scales_as_block = kwargs['load_scales_as_block']
     channel_scale_mode = kwargs.get('channel_scale_mode', 0)
     if(MATMUL_TYPE in GEMLITE_TRITON_CONFIG_CACHE):
-        signature = str(tuple([get_closest_m(m), n, k, g, e, t]))
-        if(signature in GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE]):
-            config     = copy.deepcopy(GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE][signature])
+        signature = str((nargs['M_CLOSEST'], n, k, g, e, t))
+        cached = GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE].get(signature)
+        # The disk cache omits scale layout. Widening a cached 2D tile for
+        # 5D scales can exceed shared memory, so retune it.
+        if cached is not None and not (kwargs['use_5d_scales'] and cached['BLOCK_SIZE_N'] < 128):
+            config     = copy.deepcopy(cached)
             num_stages = config.pop('num_stages')
             num_warps  = config.pop('num_warps')
             num_ctas   = config.pop('num_ctas', 1)
@@ -47,8 +50,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             config.pop('EVEN_N', None)
 
             # Adjust 5D TMA compatibility for cached configs
-            if load_scales_as_block and n % 128 == 0 and (k // g) % 4 == 0:
-                config['BLOCK_SIZE_N'] = max(config['BLOCK_SIZE_N'], 128)
+            if kwargs['use_5d_scales']:
                 while (config['BLOCK_SIZE_K'] // g) % 4 != 0:
                     config['BLOCK_SIZE_K'] *= 2
 
@@ -64,6 +66,12 @@ def kernel_config_pruner(configs, nargs, **kwargs):
                 pre_hook=init_to_zero("c_ptr") if (config['SPLIT_K'] > 1) else None,
             )
             return
+
+    if use_nvfp4_decode_pruner(nargs, kwargs, AUTOTUNE_SETTING):
+        yield from prune_nvfp4_decode(configs, nargs, split_k=True)
+        return
+
+    yield from nvfp4_decode_configs(nargs, kwargs, AUTOTUNE_SETTING, split_k=True)
 
     gpu_shared_memory = get_gpu_shared_memory()
     used = set()
@@ -535,7 +543,7 @@ def gemm_splitK_INT_kernel(
 
 @triton.autotune(
     configs=get_autotune_config(),
-    key = KEYS,
+    key = KEYS + ['use_5d_scales'],
     prune_configs_by = {'early_config_prune': lambda _c, _n, **_kw: list(kernel_config_pruner(_c, _n, **_kw))},
     use_cuda_graph = AUTOTUNE.USE_CUDA_GRAPH,
 )
@@ -795,7 +803,7 @@ def gemm_splitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, s
     M, K, N = x.shape[0], W_q.shape[0] * elements_per_sample, W_q.shape[1] # W
     #assert K == W_q.shape[0] * elements_per_sample, "Invalid Input Shapes"
 
-    M_CLOSEST = get_closest_m(M)
+    M_CLOSEST = gemm_m_bucket(M, input_dtype)
 
     native_atomic = (output_dtype in [DType.FP16.value, DType.FP32.value]) or gpu_supports_bfloat16_atomicadd()
     output = torch.empty((M, N), device=W_q.device, dtype=DTYPE_TO_TORCH[output_dtype] if native_atomic else torch.float32)
