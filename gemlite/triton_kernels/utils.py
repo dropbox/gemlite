@@ -248,16 +248,17 @@ def mx_config_key(key, a_dtype, use_5d_scales):
     return key
 
 
-def mx_block_sizes(nargs, bn, bk, warps, use_5d_scales, setting):
+def mx_block_sizes(nargs, bn, bk, warps, use_5d_scales, setting, *, split_k):
     group = nargs['group_size']
     if use_5d_scales:
         # One scale descriptor tile spans 128 columns and four groups.
         return max(bn, 128), max(bk, 4 * group)
     if setting == 'fast':
-        # Amortize scale loads across four groups. Limit the activation row
-        # to 256 bytes per warp so a narrow tile works for both FP4 and FP8.
+        # Keep four groups for split-K and wide N tiles to bound the fast
+        # search. Smaller GEMM tiles can also use two groups with 2D scales.
+        min_k = (4 if split_k or bn > 128 else 2) * group
         packed_a = 2 if nargs['a_ptr'].dtype == torch.uint8 else 1
-        bk = min(max(bk, 4 * group), 256 * warps * packed_a // nargs['a_sizeof'])
+        bk = min(max(bk, min_k), 256 * warps * packed_a // nargs['a_sizeof'])
     return bn, max(bk, 32 * nargs['elements_per_sample'])
 
 

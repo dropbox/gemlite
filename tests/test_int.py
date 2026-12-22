@@ -398,6 +398,43 @@ class TestGemLiteLinearTriton(unittest.TestCase):
                         with self.subTest(dtype=dynamic.__name__, path=path, m=m, n=n, k=k):
                             torch.testing.assert_close(layer.forward_manual(x, path), expected)
 
+    @unittest.skipIf(torch.version.hip is not None, "NVIDIA fast configs")
+    def test_channelwise_fp8_tile_width(self):
+        from gemlite.triton_kernels import gemm_kernels, gemm_splitK_kernels
+
+        # The scale group spans the full input width. Clamping after rounding
+        # would give tl.arange a non-power-of-two K tile.
+        a = torch.empty(0, device=device, dtype=fp8_dtype)
+        for kernel, m in ((gemm_kernels, 129), (gemm_splitK_kernels, 10)):
+            args = dict(a_ptr=a, b_ptr=a, M=m, M_CLOSEST=m, N=257, K=224, group_size=224,
+                        elements_per_sample=1, a_sizeof=1, b_sizeof=1,
+                        type_id=TORCH_TO_DTYPE[fp8_dtype].value * 100 + 8)
+            tiles = list(kernel.kernel_config_pruner(
+                kernel.get_fast_autotune_config_nvidia(), args, load_scales_as_block=False,
+                use_5d_scales=False, channel_scale_mode=3, input_dtype=str(a.dtype)))
+            self.assertTrue(tiles)
+            for tile in tiles:
+                width = tile.kwargs['BLOCK_SIZE_K']
+                self.assertTrue(width > 0 and width & (width - 1) == 0, tile)
+
+    @unittest.skipIf(torch.version.hip is not None, "CUDA grouped INT4 decode")
+    def test_grouped_int4_partial_output_tiles(self):
+        # Cover a single partial tile and a tail after a complete tile. Three
+        # groups exercise uneven split lengths and the last packed word.
+        k = 192
+        for n in (31, 67):
+            q = torch.arange(n * k, device=device).view(n, k).remainder(15).to(torch.uint8)
+            scales = torch.tensor([1., 2., 4.], device=device, dtype=torch.bfloat16).repeat(n, 1)
+            zeros = torch.full_like(scales, 7)
+            layer = GemLiteLinearTriton(4, 64, k, n, input_dtype=DType.BF16, output_dtype=DType.BF16)
+            layer.pack(q, scales, zeros)
+            w = (q.float() - 7) * scales.float().repeat_interleave(64, dim=1)
+            for m in (1, 2, 3, 32):
+                with self.subTest(m=m, n=n):
+                    x = torch.zeros((m, k), device=device, dtype=torch.bfloat16)
+                    x[:, [0, 64, -1]] = torch.arange(m * 3, device=device).view(m, 3).remainder(5).bfloat16()
+                    torch.testing.assert_close(layer(x).float(), x.float() @ w.T, rtol=0, atol=0)
+
     def test_packed_splitk_reduction_tail(self):
         from gemlite.triton_kernels.gemm_splitK_kernels import _reduce_splitk
 

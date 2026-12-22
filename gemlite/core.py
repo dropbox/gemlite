@@ -322,7 +322,7 @@ def forward_functional(
         and w.dtype == torch.int32 and scales.dtype == zeros.dtype == torch.bfloat16
         and w.is_contiguous() and scales.is_contiguous() and zeros.is_contiguous()
         and x.shape[1] >= group_size and x.shape[1] % group_size == 0
-        and out_features > 0 and out_features % 64 == 0
+        and out_features > 0
         and scales.shape == zeros.shape == (x.shape[1] // 64, out_features)
     )
     if grouped_decode and batch_size > 2:

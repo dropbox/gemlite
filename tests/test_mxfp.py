@@ -84,6 +84,32 @@ class TestMXDecodeConfigs(unittest.TestCase):
                             self.assertEqual(c.kwargs['BLOCK_SIZE_K'] % (4 * group), 0)
 
 
+    def test_fast_mx_scale_layouts(self):
+        from unittest.mock import patch
+        from gemlite.dtypes import DType
+        from gemlite.triton_kernels import gemm_kernels, gemm_splitK_kernels
+
+        fp8 = torch.empty(0, device=device, dtype=torch.float8_e4m3fn)
+        fp4 = torch.empty(0, device=device, dtype=torch.uint8)
+        for kernel, m in ((gemm_kernels, 1024), (gemm_splitK_kernels, 8)):
+            args = dict(a_ptr=fp8, b_ptr=fp4, M=m, M_CLOSEST=m, N=4096, K=4096, group_size=32,
+                        elements_per_sample=2, a_sizeof=1, b_sizeof=1, type_id=DType.MXFP8.value * 100 + 4)
+            configs = kernel.get_fast_autotune_config_nvidia()
+            kw = dict(load_scales_as_block=True, channel_scale_mode=4, input_dtype=str(fp8.dtype))
+            with patch.object(kernel, 'AUTOTUNE_SETTING', 'fast'):
+                tiles = list(kernel.kernel_config_pruner(configs, args, use_5d_scales=False, **kw))
+                tma = list(kernel.kernel_config_pruner(configs, args, use_5d_scales=True, **kw))
+                self.assertTrue(tma)
+                self.assertTrue(all(c.kwargs['BLOCK_SIZE_K'] >= 128 for c in tma))
+                if kernel is gemm_kernels:
+                    self.assertIn(64, {c.kwargs['BLOCK_SIZE_K'] for c in tiles})
+                else:
+                    self.assertTrue(all(c.kwargs['BLOCK_SIZE_K'] >= 128 for c in tiles))
+                    long_tiles = {c.kwargs['BLOCK_SIZE_N'] for c in tiles if c.num_warps == 4
+                                  and c.kwargs['BLOCK_SIZE_K'] == 512 and c.kwargs['SPLIT_K'] == 1}
+                    self.assertTrue({32, 64}.issubset(long_tiles))
+
+
 class TestGemliteMXFP(unittest.TestCase):
 	def eval(self, gemlite_linear, tol: float = 1e-3):
 		for batch_size in batch_sizes:

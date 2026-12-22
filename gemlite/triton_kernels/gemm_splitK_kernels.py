@@ -124,7 +124,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         #Constraints
         if(load_scales_as_block):
             block_size_n, block_size_k = mx_block_sizes(
-                nargs, block_size_n, block_size_k, num_warps, kwargs['use_5d_scales'], AUTOTUNE_SETTING
+                nargs, block_size_n, block_size_k, num_warps, kwargs['use_5d_scales'], AUTOTUNE_SETTING, split_k=True
             )
         else:
             block_size_k = max(min(block_size_k, g) if g > 1 else block_size_k, max(32, e)) #tl.dot minimum K and packing width
@@ -140,8 +140,9 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             block_size_k = min(block_size_k, BLOCK_QUANT_SIZE)
         
         if not IS_HIP:
-            # Low-warp MX tiles are unsuitable for INT unpacking or wide TMA tiles.
-            if num_warps < 4 and (not load_scales_as_block or kwargs['use_5d_scales']):
+            # The fast list reserves its long K tiles for MX with 2D scales.
+            if (AUTOTUNE_SETTING == 'fast' and config.kwargs['BLOCK_SIZE_K'] == 512
+                    and (not load_scales_as_block or kwargs['use_5d_scales'])):
                 continue
             if e == 1 and num_stages == 1:
                 continue
@@ -212,6 +213,8 @@ def get_fast_autotune_config_nvidia():
     # Narrow output tiles expose parallelism without splitting K.
     configs.append(triton.Config({'BLOCK_SIZE_M': 16, 'BLOCK_SIZE_N': 16, 'BLOCK_SIZE_K': 512, 'SPLIT_K': 1, 'GROUP_SIZE_M': 8, 'A_load_order': 0}, num_warps=1, num_stages=4))
     configs.append(triton.Config({'BLOCK_SIZE_M': 16, 'BLOCK_SIZE_N': 32, 'BLOCK_SIZE_K': 512, 'SPLIT_K': 1, 'GROUP_SIZE_M': 8, 'A_load_order': 0}, num_warps=2, num_stages=3))
+    configs.append(triton.Config({'BLOCK_SIZE_M': 16, 'BLOCK_SIZE_N': 32, 'BLOCK_SIZE_K': 512, 'SPLIT_K': 1, 'GROUP_SIZE_M': 8, 'A_load_order': 0}, num_warps=4, num_stages=4))
+    configs.append(triton.Config({'BLOCK_SIZE_M': 16, 'BLOCK_SIZE_N': 64, 'BLOCK_SIZE_K': 512, 'SPLIT_K': 1, 'GROUP_SIZE_M': 8, 'A_load_order': 0}, num_warps=4, num_stages=2))
     #Small N tiles
     configs.append(triton.Config({'BLOCK_SIZE_M':16, 'BLOCK_SIZE_N':32,  'BLOCK_SIZE_K':128, 'SPLIT_K':4,  'GROUP_SIZE_M':8, 'A_load_order':2}, num_warps=4, num_stages=5))
     configs.append(triton.Config({'BLOCK_SIZE_M':16, 'BLOCK_SIZE_N':64,  'BLOCK_SIZE_K':128, 'SPLIT_K':4,  'GROUP_SIZE_M':8, 'A_load_order':0}, num_warps=4, num_stages=5))
@@ -414,7 +417,7 @@ def gemm_splitK_INT_kernel(
     num_pid_n = tl.cdiv(N, BLOCK_SIZE_N)
     if packed_splits:
         tl.static_assert(BLOCK_SIZE_K == group_size and SPLIT_K == packed_splits)
-        tl.static_assert(K % group_size == 0 and EVEN_N)
+        tl.static_assert(K % group_size == 0)
         num_pid_k = tl.cdiv(K // group_size - pid_k, SPLIT_K)
     else:
         num_pid_k = tl.cdiv(K, BLOCK_SIZE_K * SPLIT_K)
@@ -475,7 +478,7 @@ def gemm_splitK_INT_kernel(
             a = load_ptr(a_ptrs, a_mask, a_evict, not (EVEN_M and EVEN_K))
 
         if packed_splits:
-            b = tl.load(b_ptrs, eviction_policy=b_evict)
+            b = load_ptr(b_ptrs, offs_bn[None, :] < N, b_evict, not EVEN_N)
         else:
             b = load_ptr(b_ptrs, b_mask, b_evict, not (EVEN_K and EVEN_N))
 
@@ -838,7 +841,7 @@ def gemm_splitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, s
     if packed_groups:
         # Target four CTAs per SM. Bound scratch and keep every split nonempty.
         sm_count = torch.cuda.get_device_properties(x.device).multi_processor_count
-        target = triton.cdiv(4 * sm_count, N // 64)
+        target = triton.cdiv(4 * sm_count, triton.cdiv(N, 64))
         packed_splits = min(32, triton.next_power_of_2(target))
         while packed_splits > K // group_size:
             packed_splits //= 2

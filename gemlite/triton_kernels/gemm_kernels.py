@@ -93,16 +93,17 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         elif m <= 256: block_size_m = min(max(block_size_m, 64), 256) #m: [128...256]
         elif m > 256:  block_size_m = min(max(block_size_m, 64), 256) #m > 256
 
-        block_size_k = next_power_of_2(block_size_k)
-        block_size_n = next_power_of_2(block_size_n)
-        
         #Constraints
         if(load_scales_as_block):
             block_size_n, block_size_k = mx_block_sizes(
-                nargs, block_size_n, block_size_k, num_warps, kwargs['use_5d_scales'], AUTOTUNE_SETTING
+                nargs, block_size_n, block_size_k, num_warps, kwargs['use_5d_scales'], AUTOTUNE_SETTING, split_k=False
             )
         else:
             block_size_k = max(min(block_size_k, g) if g > 1 else block_size_k, max(32, e)) #tl.dot minimum K and packing width
+
+        # Channel-wise scales can set group_size to a non-power-of-two K.
+        block_size_k = next_power_of_2(block_size_k)
+        block_size_n = next_power_of_2(block_size_n)
 
         #INT Block-quant (mode==5): single fp32 scale per BxB block, so BLOCK_SIZE_{M,N,K} must be <=BLOCK_QUANT_SIZE
         if channel_scale_mode == 5:
