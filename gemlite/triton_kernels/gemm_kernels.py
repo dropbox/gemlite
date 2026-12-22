@@ -22,8 +22,6 @@ def kernel_config_pruner(configs, nargs, **kwargs):
     g = nargs['group_size']
     e = nargs['elements_per_sample']
     t = nargs['type_id']
-    a_sizeof = nargs['a_sizeof']
-    b_sizeof = nargs['b_sizeof']
     
     #Check cache
     load_scales_as_block = kwargs['load_scales_as_block']
@@ -74,9 +72,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         yield from prune_mx_decode(configs, nargs, split_k=False)
         return
 
-    yield from mx_decode_configs(nargs, kwargs, AUTOTUNE_SETTING, split_k=False)
-
-    gpu_shared_memory = get_gpu_shared_memory()
+    gpu_shared_memory = get_gpu_shared_memory(nargs['a_ptr'].device.index)
     used = set()
     for config in configs:
         group_size_m = config.kwargs['GROUP_SIZE_M']
@@ -84,7 +80,8 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         block_size_n = min(n, config.kwargs['BLOCK_SIZE_N'])
         block_size_k = min(k, config.kwargs['BLOCK_SIZE_K'])
 
-        A_load_order = config.kwargs['A_load_order']
+        # Only INT kernels use the load order. Deduplicate equivalent MX tiles.
+        A_load_order = 0 if load_scales_as_block else config.kwargs['A_load_order']
         num_stages = config.num_stages
         num_warps  = config.num_warps
 
@@ -101,15 +98,9 @@ def kernel_config_pruner(configs, nargs, **kwargs):
         
         #Constraints
         if(load_scales_as_block):
-            if(e > 1):
-                block_size_k = max(block_size_k, 64) #m16n8k64
-            else:
-                block_size_k = max(block_size_k, 32) #m16n8k32
-            # 5D TMA scale compatibility: adjust block sizes for 5D TMA descriptor
-            if n % 128 == 0 and (k // g) % 4 == 0:
-                block_size_n = max(block_size_n, 128)
-                while (block_size_k // g) % 4 != 0:
-                    block_size_k *= 2
+            block_size_n, block_size_k = mx_block_sizes(
+                nargs, block_size_n, block_size_k, num_warps, kwargs['use_5d_scales'], AUTOTUNE_SETTING
+            )
         else:
             block_size_k = max(min(block_size_k, g) if g > 1 else block_size_k, max(32, e)) #tl.dot minimum K and packing width
 
@@ -119,18 +110,17 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             block_size_n = min(block_size_n, BLOCK_QUANT_SIZE)
             block_size_k = min(block_size_k, BLOCK_QUANT_SIZE)
 
-        #Hint: skip block_size_n > block_size_k for col-major non-packed data.
-
         if not IS_HIP:
+            # Low-warp MX tiles are unsuitable for INT unpacking or wide TMA tiles.
+            if num_warps < 4 and (not load_scales_as_block or kwargs['use_5d_scales']):
+                continue
             if e == 1 and num_stages == 1:
                 continue
 
         # Reduce num_stages until config fits in shared memory
         while num_stages > 1:
             estimated_smem = estimate_shared_memory_per_block(
-                block_size_m, block_size_n, block_size_k,
-                a_sizeof, b_sizeof, num_stages, e, g,
-                load_scales_as_block
+                nargs, block_size_m, block_size_n, block_size_k, num_stages, load_scales_as_block
             )
             if estimated_smem <= gpu_shared_memory:
                 break
@@ -181,12 +171,14 @@ def get_max_autotune_config_nvidia():
 
 def get_fast_autotune_config_nvidia():
     configs = [] #BLOCK_SIZE_M is automatically adapted in the config pruning.
+    # Narrow output tiles expose parallelism without splitting K.
+    configs.append(triton.Config({'BLOCK_SIZE_M': 16, 'BLOCK_SIZE_N': 16, 'BLOCK_SIZE_K': 512, 'GROUP_SIZE_M': 8, 'A_load_order': 0}, num_warps=1, num_stages=4))
+    configs.append(triton.Config({'BLOCK_SIZE_M': 16, 'BLOCK_SIZE_N': 32, 'BLOCK_SIZE_K': 512, 'GROUP_SIZE_M': 8, 'A_load_order': 0}, num_warps=2, num_stages=3))
     #Small tiles (packed INT with small group_size, small N problems)
     configs.append(triton.Config({'BLOCK_SIZE_M':64, 'BLOCK_SIZE_N':64,  'BLOCK_SIZE_K':64,  'GROUP_SIZE_M':8, 'A_load_order':0}, num_warps=4, num_stages=5))
     configs.append(triton.Config({'BLOCK_SIZE_M':64, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':32,  'GROUP_SIZE_M':8, 'A_load_order':2}, num_warps=8, num_stages=5))
     #Medium N tiles
     configs.append(triton.Config({'BLOCK_SIZE_M':64, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':64,  'GROUP_SIZE_M':8, 'A_load_order':0}, num_warps=4, num_stages=5))
-    configs.append(triton.Config({'BLOCK_SIZE_M':64, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':128, 'GROUP_SIZE_M':8, 'A_load_order':2}, num_warps=4, num_stages=5))
     configs.append(triton.Config({'BLOCK_SIZE_M':64, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':128, 'GROUP_SIZE_M':8, 'A_load_order':2}, num_warps=4, num_stages=5))
     configs.append(triton.Config({'BLOCK_SIZE_M':64, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':256, 'GROUP_SIZE_M':8, 'A_load_order':0}, num_warps=4, num_stages=5))
     #Large N tiles
@@ -194,16 +186,12 @@ def get_fast_autotune_config_nvidia():
     configs.append(triton.Config({'BLOCK_SIZE_M':64, 'BLOCK_SIZE_N':256, 'BLOCK_SIZE_K':128, 'GROUP_SIZE_M':8, 'A_load_order':0}, num_warps=8, num_stages=5))
     #Large M×N tiles (pruner adapts M for large batch sizes)
     configs.append(triton.Config({'BLOCK_SIZE_M':128, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':128, 'GROUP_SIZE_M':8, 'A_load_order':2}, num_warps=4, num_stages=5))
-    configs.append(triton.Config({'BLOCK_SIZE_M':128, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':128, 'GROUP_SIZE_M':8, 'A_load_order':2}, num_warps=4, num_stages=5))
     # NVFP4-friendly configs: BSK=128 allows stages=3/4 within 99KB smem (NVFP4 g=16 cant fit BSK=256 stages=3)
     configs.append(triton.Config({"BLOCK_SIZE_M":128, "BLOCK_SIZE_N":128, "BLOCK_SIZE_K":128, "GROUP_SIZE_M":8, "A_load_order":0}, num_warps=8, num_stages=5))
-    configs.append(triton.Config({"BLOCK_SIZE_M":128, "BLOCK_SIZE_N":128, "BLOCK_SIZE_K":128, "GROUP_SIZE_M":8, "A_load_order":0}, num_warps=8, num_stages=5))
-    configs.append(triton.Config({"BLOCK_SIZE_M":128, "BLOCK_SIZE_N":128, "BLOCK_SIZE_K":128, "GROUP_SIZE_M":8, "A_load_order":2}, num_warps=8, num_stages=5))
     configs.append(triton.Config({"BLOCK_SIZE_M":128, "BLOCK_SIZE_N":128, "BLOCK_SIZE_K":128, "GROUP_SIZE_M":8, "A_load_order":2}, num_warps=8, num_stages=5))
     configs.append(triton.Config({'BLOCK_SIZE_M':128, 'BLOCK_SIZE_N':256, 'BLOCK_SIZE_K':128, 'GROUP_SIZE_M':8, 'A_load_order':2}, num_warps=8, num_stages=5))
     configs.append(triton.Config({'BLOCK_SIZE_M':128, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':256, 'GROUP_SIZE_M':8, 'A_load_order':2}, num_warps=4, num_stages=5))
     configs.append(triton.Config({'BLOCK_SIZE_M':128, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':256, 'GROUP_SIZE_M':8, 'A_load_order':0}, num_warps=8, num_stages=5))
-    configs.append(triton.Config({'BLOCK_SIZE_M':128, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':256, 'GROUP_SIZE_M':8, 'A_load_order':2}, num_warps=4, num_stages=5))
     #Extra coverage
     configs.append(triton.Config({'BLOCK_SIZE_M':64, 'BLOCK_SIZE_N':32,  'BLOCK_SIZE_K':256, 'GROUP_SIZE_M':8, 'A_load_order':0}, num_warps=4, num_stages=5))
     configs.append(triton.Config({'BLOCK_SIZE_M':64, 'BLOCK_SIZE_N':128, 'BLOCK_SIZE_K':256, 'GROUP_SIZE_M':8, 'A_load_order':2}, num_warps=4, num_stages=5))

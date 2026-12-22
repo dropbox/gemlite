@@ -46,6 +46,44 @@ for batch_size in batch_sizes:
 	torch.random.manual_seed(manual_seed)
 	input_data[batch_size] = torch.randn((batch_size, in_features), dtype=compute_dtype, device=device) / 10.
 
+@unittest.skipIf(torch.version.hip is not None, "CUDA-only decode search")
+class TestMXDecodeConfigs(unittest.TestCase):
+    def test_fast_mx_tiles(self):
+        from unittest.mock import patch
+        from gemlite.dtypes import DType
+        from gemlite.triton_kernels import gemm_kernels, gemm_splitK_kernels
+
+        fp4 = torch.empty(0, device=device, dtype=torch.uint8)
+        fp8 = torch.empty(0, device=device, dtype=torch.float8_e4m3fn)
+        cases = ((fp4, fp4, 16, DType.NVFP4), (fp4, fp4, 32, DType.MXFP4),
+                 (fp8, fp4, 32, DType.MXFP8), (fp8, fp8, 32, DType.MXFP8))
+        for kernel in (gemm_kernels, gemm_splitK_kernels):
+            configs = kernel.get_fast_autotune_config_nvidia()
+            with patch.object(kernel, 'AUTOTUNE_SETTING', 'fast'):
+                for a, b, group, dtype in cases:
+                    args = dict(a_ptr=a, b_ptr=b, N=4096, K=4096, group_size=group,
+                                elements_per_sample=2 if b is fp4 else 1, a_sizeof=1, b_sizeof=1,
+                                type_id=dtype.value * 100 + (4 if b is fp4 else 8))
+                    kw = dict(load_scales_as_block=True, channel_scale_mode=4, input_dtype=str(a.dtype))
+                    for m in (1, 16, 17, 24, 25, 31):
+                        args.update(M=m, M_CLOSEST=m)
+                        # Aligned dimensions alone do not require a 5D scale descriptor.
+                        tiles = list(kernel.kernel_config_pruner(configs, args, use_5d_scales=False, **kw))
+                        self.assertLessEqual(len(tiles), len(configs))
+                        narrow = [c for c in tiles if c.num_warps < 4]
+                        self.assertEqual({c.kwargs['BLOCK_SIZE_N'] for c in narrow}, {16, 32})
+                        self.assertEqual(len(narrow), 2)
+                        for c in narrow:
+                            self.assertEqual(c.kwargs.get('SPLIT_K', 1), 1)
+                            self.assertIsNone(c.pre_hook)
+
+                        tma = list(kernel.kernel_config_pruner(configs, args, use_5d_scales=True, **kw))
+                        self.assertTrue(tma)
+                        for c in tma:
+                            self.assertGreaterEqual(c.kwargs['BLOCK_SIZE_N'], 128)
+                            self.assertEqual(c.kwargs['BLOCK_SIZE_K'] % (4 * group), 0)
+
+
 class TestGemliteMXFP(unittest.TestCase):
 	def eval(self, gemlite_linear, tol: float = 1e-3):
 		for batch_size in batch_sizes:

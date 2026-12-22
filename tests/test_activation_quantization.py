@@ -50,6 +50,14 @@ class TestActivationQuantization(unittest.TestCase):
                 torch.testing.assert_close(
                     q.scale_activations_nvfp4(x, meta_scale=x.new_ones(1))[0], expected)
 
+    def test_nvfp4_scale_rounding(self):
+        # Multiplying first rounds the FP32 intermediate to the E4M3
+        # midpoint 1.8125, which rounds down to 1.75 instead of up to 1.875.
+        x = torch.full((1, 16), 0.283203125, dtype=torch.bfloat16, device="cuda")
+        meta_scale = torch.tensor([38.4], dtype=torch.float32, device=x.device)
+        _, scales, _ = q.scale_activations_nvfp4(x, meta_scale=meta_scale)
+        self.assertEqual(scales[0, 0].float().item(), 1.875)
+
     def test_dynamic_scale_lifetime(self):
         x = torch.ones((33, 96), device="cuda", dtype=torch.bfloat16)
         x[-1, -1] = 4.

@@ -605,7 +605,7 @@ def _fp4_tile(X, Y, S, M, M_PADDED, K: tl.constexpr, STRIDE: tl.constexpr,
     amax = tl.max(tl.abs(groups), axis=1, keep_dims=True)
     if GROUP_SIZE == 16:
         # NVFP4 stores E4M3 scales relative to one tensor-wide multiplier.
-        encoded = tl.minimum(amax * meta_scale / 6., 448.).to(tl.float8e4nv)
+        encoded = tl.minimum((amax / 6.) * meta_scale, 448.).to(tl.float8e4nv)
         scale = tl.maximum(encoded.to(tl.float32) / meta_scale, 1e-6)
     else:
         scale, encoded = next_power_of_2_triton(amax / 6., -30)

@@ -212,21 +212,14 @@ def gpu_supports_float16_acc(
     gpu_name = torch.cuda.get_device_properties(0).name.lower()
     return True in [g in gpu_name for g in ref_gpus]
 
-def estimate_shared_memory_per_block(block_size_m, block_size_n, block_size_k, a_sizeof, b_sizeof, num_stages, e, g, load_scales_as_block):
-    a_smem = block_size_m * block_size_k * a_sizeof
+def estimate_shared_memory_per_block(nargs, block_size_m, block_size_n, block_size_k, num_stages, load_scales_as_block):
     if load_scales_as_block:
-        # MX kernels: dot_scaled handles scaling natively, no dequant buffer
-        # A tile: packed elements (e.g. NVFP4 packs 2 per byte, so K_A = K // e)
-        a_smem = block_size_m * (block_size_k // e) * a_sizeof
-        b_smem = (block_size_k // e) * block_size_n * b_sizeof
-        # scales_b: (BLOCK_N, BLOCK_K // group_size), scales_a: (BLOCK_M, BLOCK_K // group_size)
-        sb_smem = block_size_n * (block_size_k // g) * 1
-        sa_smem = block_size_m * (block_size_k // g) * 1
-        loop_smem = (a_smem + b_smem + sb_smem + sa_smem) * max(num_stages - 1, 1)
-        # Triton overlaps output buffer with loop data (reuses same SMEM)
-        output_smem = block_size_m * block_size_n * 2  # bf16 output via TMA store
-        estimated_smem = max(loop_smem, output_smem)
-    elif e > 1:
+        return _mx_decode_smem(nargs, block_size_m, block_size_n, block_size_k, num_stages)
+
+    a_sizeof, b_sizeof = nargs['a_sizeof'], nargs['b_sizeof']
+    e = nargs['elements_per_sample']
+    a_smem = block_size_m * block_size_k * a_sizeof
+    if e > 1:
         # INT packed: need packed B + dequantized B for MMA.
         # For 64-bit packed weights (b_sizeof == 8), Triton stages the full (BLOCK_K, BLOCK_N) int64 load tile in smem.
         b_smem = (block_size_k * block_size_n * b_sizeof) if b_sizeof == 8 else ((block_size_k // e) * block_size_n * b_sizeof)
@@ -255,20 +248,24 @@ def mx_config_key(key, a_dtype, use_5d_scales):
     return key
 
 
-def _mx_decode_operands(nargs, kwargs):
-    # Group-scaled 4-bit weights, either packed E2M1 or E4M3 activations.
-    if IS_HIP or not kwargs['load_scales_as_block'] or kwargs['use_5d_scales']:
-        return False
-    return (nargs['elements_per_sample'] == 2 and kwargs['channel_scale_mode'] == 4
-            and nargs['group_size'] in (16, 32)
-            and nargs['a_ptr'].dtype in (torch.uint8, torch.float8_e4m3fn))
+def mx_block_sizes(nargs, bn, bk, warps, use_5d_scales, setting):
+    group = nargs['group_size']
+    if use_5d_scales:
+        # One scale descriptor tile spans 128 columns and four groups.
+        return max(bn, 128), max(bk, 4 * group)
+    if setting == 'fast':
+        # Amortize scale loads across four groups. Limit the activation row
+        # to 256 bytes per warp so a narrow tile works for both FP4 and FP8.
+        packed_a = 2 if nargs['a_ptr'].dtype == torch.uint8 else 1
+        bk = min(max(bk, 4 * group), 256 * warps * packed_a // nargs['a_sizeof'])
+    return bn, max(bk, 32 * nargs['elements_per_sample'])
 
 
 def _mx_decode_smem(nargs, bm, bn, bk, stages):
     packed_a = 2 if nargs['a_ptr'].dtype == torch.uint8 else 1
     a = bm * (bk // packed_a) * nargs['a_sizeof']
     b = bn * (bk // nargs['elements_per_sample']) * nargs['b_sizeof']
-    scale_rows = bn if nargs['a_ptr'].dtype == torch.bfloat16 else bm + bn
+    scale_rows = bn if nargs['a_sizeof'] == 2 else bm + bn
     scales = scale_rows * (bk // nargs['group_size'])
     return max((a + b + scales) * max(stages - 1, 1), bm * bn * 2)
 
@@ -323,8 +320,11 @@ def mx_weight_only_configs(nargs, *, split_k):
 
 
 def use_mx_decode_pruner(nargs, kwargs, setting):
-    return (setting == 'fast' and 32 <= nargs['M'] <= 64
-            and _mx_decode_operands(nargs, kwargs))
+    return (setting == 'fast' and not IS_HIP and 32 <= nargs['M'] <= 64
+            and kwargs['load_scales_as_block'] and not kwargs['use_5d_scales']
+            and kwargs['channel_scale_mode'] == 4 and nargs['group_size'] in (16, 32)
+            and nargs['elements_per_sample'] == 2
+            and nargs['a_ptr'].dtype in (torch.uint8, torch.float8_e4m3fn))
 
 
 def prune_mx_decode(configs, nargs, *, split_k):
@@ -391,28 +391,6 @@ def prune_mx_decode(configs, nargs, *, split_k):
                                 pre_hook=init_to_zero('c_ptr') if parts > 1 else None)
 
 
-def mx_decode_configs(nargs, kwargs, autotune_setting, *, split_k):
-    """Try narrow column tiles to expose parallelism without a split-K reduction."""
-    if (autotune_setting not in ('fast', 'max') or nargs['M'] > 16
-            or not _mx_decode_operands(nargs, kwargs)):
-        return
-
-    device = nargs['a_ptr'].device.index
-    smem_limit = driver.active.utils.get_device_properties(device)['max_shared_mem']
-    for bn, warps, stages in ((16, 1, 4), (32, 4, 4), (64, 4, 2)):
-        for bk in (256, 512):
-            if bn > nargs['N'] or bk > nargs['K']:
-                continue
-            smem = _mx_decode_smem(nargs, 16, bn, bk, stages)
-            if smem > smem_limit:
-                continue
-            params = dict(BLOCK_SIZE_M=16, BLOCK_SIZE_N=bn, BLOCK_SIZE_K=bk,
-                          GROUP_SIZE_M=8, A_load_order=0, NUM_STAGES=stages)
-            if split_k:
-                params['SPLIT_K'] = 1
-            yield triton.Config(params, num_warps=warps, num_stages=stages)
-
-
 def gpu_supports_bfloat16_atomicadd():
     #Triton tl.atomic_add doens't support bfloat16 on older GPUs.
     return (GPU_COMPUTE_CAPABILITY >= 9) and GEMLITE_USE_NATIVE_ATOMIC_BFP16
@@ -463,8 +441,8 @@ M_MAPPING = generate_autotune_lookup_v2(M_MAXVAL, mode='next')
 def get_closest_m(M):
     return M_MAPPING[M] if M <= M_MAXVAL else M_MAXVAL
     
-def get_gpu_shared_memory():
-    return driver.active.utils.get_device_properties(0).get("max_shared_mem", 0)
+def get_gpu_shared_memory(device=0):
+    return driver.active.utils.get_device_properties(device).get("max_shared_mem", 0)
 
 ###################################################################################
 #Cached results to avoid runtime driver calls
