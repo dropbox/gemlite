@@ -13,6 +13,21 @@ from .utils import *
 KEYS          = ['M_CLOSEST', 'N', 'K', 'group_size', 'elements_per_sample', 'type_id', 'a_sizeof', 'b_sizeof', 'channel_scale_mode'] 
 MATMUL_TYPE   = "GEMM_SPLITK"
 
+def _packed_group_configs(m, group_size, splits, cached):
+    # Fix the grid before allocating scratch. Every split overwrites its own
+    # plane, so these configs must not run the atomic output zeroing hook.
+    tile = dict(BLOCK_SIZE_M=16 if m <= 16 else 32, BLOCK_SIZE_N=64,
+                BLOCK_SIZE_K=group_size, SPLIT_K=splits, GROUP_SIZE_M=1, A_load_order=0)
+    if cached and all(cached.get(k) == v for k, v in tile.items()):
+        options = [(cached['num_warps'], cached['num_stages'])]
+    elif AUTOTUNE_SETTING == 'default':
+        options = [(4, 2)]
+    else:
+        options = [(w, s) for w in (2, 4) for s in (2, 3, 4)]
+    for warps, stages in options:
+        yield triton.Config(dict(tile, NUM_STAGES=stages), num_warps=warps, num_stages=stages)
+
+
 def kernel_config_pruner(configs, nargs, **kwargs):
     from ..core import GEMLITE_TRITON_CONFIG_CACHE
 
@@ -28,8 +43,18 @@ def kernel_config_pruner(configs, nargs, **kwargs):
     #Check cache
     load_scales_as_block = kwargs['load_scales_as_block']
     channel_scale_mode = kwargs.get('channel_scale_mode', 0)
+    splits = kwargs.get('packed_splits', 0)
+    if splits:
+        signature = str((nargs['M_CLOSEST'], n, k, g, e, t, splits))
+        cached = GEMLITE_TRITON_CONFIG_CACHE.get(MATMUL_TYPE, {}).get(signature)
+        yield from _packed_group_configs(m, g, splits, cached)
+        return
+
     if(MATMUL_TYPE in GEMLITE_TRITON_CONFIG_CACHE):
-        signature = str((nargs['M_CLOSEST'], n, k, g, e, t))
+        key = (nargs['M_CLOSEST'], n, k, g, e, t)
+        if load_scales_as_block:
+            key = mx_config_key(key, kwargs['input_dtype'], kwargs['use_5d_scales'])
+        signature = str(key)
         cached = GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE].get(signature)
         # The disk cache omits scale layout. Widening a cached 2D tile for
         # 5D scales can exceed shared memory, so retune it.
@@ -66,6 +91,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
                 pre_hook=init_to_zero("c_ptr") if (config['SPLIT_K'] > 1) else None,
             )
             return
+
+    if use_mx_weight_only_decode(nargs, kwargs, AUTOTUNE_SETTING):
+        yield from mx_weight_only_configs(nargs, split_k=True)
+        return
 
     if use_mx_decode_pruner(nargs, kwargs, AUTOTUNE_SETTING):
         yield from prune_mx_decode(configs, nargs, split_k=True)
@@ -296,14 +325,15 @@ else:
 
 @triton.autotune(
     configs=get_autotune_config(),
-    key = KEYS,
+    key = KEYS + ['packed_splits'],
     prune_configs_by = {'early_config_prune': lambda _c, _n, **_kw: list(kernel_config_pruner(_c, _n, **_kw))},
     use_cuda_graph = AUTOTUNE.USE_CUDA_GRAPH,
 )
 @triton.heuristics(values={
     "EVEN_M": lambda args: args["M"] % args["BLOCK_SIZE_M"] == 0,
     "EVEN_N": lambda args: args["N"] % args["BLOCK_SIZE_N"] == 0,
-    "EVEN_K": lambda args: args["K"] % (args["BLOCK_SIZE_K"] * args["SPLIT_K"]) == 0,
+    # Whole groups use a per-split loop bound and have no partial K tiles.
+    "EVEN_K": lambda args: bool(args["packed_splits"]) or args["K"] % (args["BLOCK_SIZE_K"] * args["SPLIT_K"]) == 0,
 })
 @triton.jit
 def gemm_splitK_INT_kernel(
@@ -360,6 +390,7 @@ def gemm_splitK_INT_kernel(
     use_5d_scales: tl.constexpr = False,
     block_quant_size: tl.constexpr = BLOCK_QUANT_SIZE,
     warp_specialize: tl.constexpr = False,
+    packed_splits: tl.constexpr = 0,
 ):
     """
     Based on https://github.com/foundation-model-stack/foundation-model-stack/blob/triton/triton/kernels/gptq/splitk_dequant_gemm.py
@@ -386,7 +417,12 @@ def gemm_splitK_INT_kernel(
 
     num_pid_m = tl.cdiv(M, BLOCK_SIZE_M)
     num_pid_n = tl.cdiv(N, BLOCK_SIZE_N)
-    num_pid_k = tl.cdiv(K, BLOCK_SIZE_K * SPLIT_K)
+    if packed_splits:
+        tl.static_assert(BLOCK_SIZE_K == group_size and SPLIT_K == packed_splits)
+        tl.static_assert(K % group_size == 0 and EVEN_N)
+        num_pid_k = tl.cdiv(K // group_size - pid_k, SPLIT_K)
+    else:
+        num_pid_k = tl.cdiv(K, BLOCK_SIZE_K * SPLIT_K)
 
     #Offsets
     offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
@@ -407,9 +443,16 @@ def gemm_splitK_INT_kernel(
     a_ptrs  = a_ptr + (offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak)  
     a_mask  = ((offs_am[:, None] < M) & (offs_ak[None, :] < K))
 
-    b_ptrs  = b_ptr + ((offs_bk[:, None] // elements_per_sample) * stride_bk + offs_bn[None, :] * stride_bn)
-    b_mask  = ((offs_bk[:, None] < K) & (offs_bn[None, :] < N))
-    q_shift = ((offs_bk % elements_per_sample) * W_nbits).to(tl.int32)[:, None] 
+    if packed_splits:
+        # Fetch each packed word once. Expand its lanes in registers.
+        WORDS: tl.constexpr = BLOCK_SIZE_K // elements_per_sample
+        words = pid_k * WORDS + tl.arange(0, WORDS)
+        b_ptrs = b_ptr + words[:, None] * stride_bk + offs_bn[None, :] * stride_bn
+        q_shift = tl.arange(0, elements_per_sample) * W_nbits
+    else:
+        b_ptrs  = b_ptr + ((offs_bk[:, None] // elements_per_sample) * stride_bk + offs_bn[None, :] * stride_bn)
+        b_mask  = ((offs_bk[:, None] < K) & (offs_bn[None, :] < N))
+        q_shift = ((offs_bk % elements_per_sample) * W_nbits).to(tl.int32)[:, None]
         
     #Meta data stuff
     scales_ptrs = scales_ptr + offs_bn[None, :] * stride_meta_n
@@ -436,14 +479,19 @@ def gemm_splitK_INT_kernel(
         if(A_load_order == 0): #Early load            
             a = load_ptr(a_ptrs, a_mask, a_evict, not (EVEN_M and EVEN_K))
 
-        b = load_ptr(b_ptrs, b_mask, b_evict, not (EVEN_K and EVEN_N))
+        if packed_splits:
+            b = tl.load(b_ptrs, eviction_policy=b_evict)
+        else:
+            b = load_ptr(b_ptrs, b_mask, b_evict, not (EVEN_K and EVEN_N))
 
         if(A_load_order == 1): #Early load
             a = load_ptr(a_ptrs, a_mask, a_evict, not (EVEN_M and EVEN_K))
         
         #Meta-data loading policy
         if(W_group_mode > 0):
-            if group_size == 1:
+            if packed_splits:
+                k_m = k * SPLIT_K + pid_k
+            elif group_size == 1:
                 k_m = 0
             elif group_size < BLOCK_SIZE_K:
                 k_m = offs_bk[:, None] // group_size
@@ -468,7 +516,11 @@ def gemm_splitK_INT_kernel(
             a = load_ptr(a_ptrs, a_mask, a_evict, not (EVEN_M and EVEN_K))
 
         # Unpack and dequantize
-        b = dequantize(b, scales, zeros, q_shift, meta_dtype, unpack_mask, elements_per_sample, W_group_mode, zero_is_scalar)
+        if packed_splits:
+            b = ((b[:, None, :] >> q_shift[None, :, None]) & unpack_mask).reshape(BLOCK_SIZE_K, BLOCK_SIZE_N)
+            b = dequantize(b, scales, zeros, None, meta_dtype, unpack_mask, 1, W_group_mode, zero_is_scalar)
+        else:
+            b = dequantize(b, scales, zeros, q_shift, meta_dtype, unpack_mask, elements_per_sample, W_group_mode, zero_is_scalar)
 
         if(A_load_order == 3): #Late load 
             a = load_ptr(a_ptrs, a_mask, a_evict, not (EVEN_M and EVEN_K))
@@ -530,7 +582,9 @@ def gemm_splitK_INT_kernel(
     c_ptrs  = c_ptr + (offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn)
     mask    = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
 
-    if(SPLIT_K > 1):
+    if packed_splits > 1:
+        tl.store(c_ptrs + pid_k * M * N, acc, mask=mask)
+    elif SPLIT_K > 1:
         if EVEN_M and EVEN_N:
             tl.atomic_add(c_ptrs, acc, sem=atomic_mode)
         else:
@@ -543,7 +597,7 @@ def gemm_splitK_INT_kernel(
 
 @triton.autotune(
     configs=get_autotune_config(),
-    key = KEYS + ['use_5d_scales'],
+    key = KEYS + ['input_dtype', 'use_5d_scales'],
     prune_configs_by = {'early_config_prune': lambda _c, _n, **_kw: list(kernel_config_pruner(_c, _n, **_kw))},
     use_cuda_graph = AUTOTUNE.USE_CUDA_GRAPH,
 )
@@ -615,7 +669,7 @@ def gemm_splitK_MX_kernel(
     pid_m, pid_n = swizzle_tile(pid, M, N, BLOCK_SIZE_M, BLOCK_SIZE_N, GROUP_SIZE_M)
     num_pid_k = tl.cdiv(K, BLOCK_SIZE_K * SPLIT_K)
 
-    a_ptr_dtype: tl.constexpr = a_ptr.dtype.element_ty
+    a_ptr_dtype: tl.constexpr = input_dtype
     if(a_ptr_dtype == tl.float16):
         a_dtype: tl.constexpr = "fp16"
         elements_per_sample_a: tl.constexpr = 1
@@ -734,9 +788,9 @@ def gemm_splitK_MX_kernel(
             scale_a_mask_k = ((offs_k_scales[None, :] + k_m) < (K // group_size)) if not EVEN_K else True
             scale_a_mask = scale_a_mask_m & scale_a_mask_k
             scales_a = load_ptr(scales_a_ptrs + k_m * stride_meta_a_g, scale_a_mask, meta_evict_policy, not (EVEN_M and EVEN_K))
-        # Native activations are not microscaled. Triton 3.7 expects a null
-        # lhs scale here; a synthetic E8M0-one tensor breaks SM120 lowering.
-        elif group_size == 32 and (a_dtype == "bf16" or a_dtype == "fp16"):
+        # Native BF16 is unscaled. A synthetic scale of one can force a
+        # redundant multiply and shared-memory round trip before the MMA.
+        elif a_dtype == "bf16" or (group_size == 32 and a_dtype == "fp16"):
             scales_a = None
         else:
             scales_a = scales_a_1s
@@ -792,11 +846,19 @@ def gemm_splitK_MX_kernel(
             else:
                 tl.store(c_ptrs, acc, mask=mask)
 
+@triton.jit
+def _reduce_splitk(partials, out, size, SPLITS: tl.constexpr, BLOCK: tl.constexpr):
+    idx = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    parts = tl.arange(0, SPLITS)
+    values = tl.load(partials + parts[:, None] * size + idx[None, :], idx[None, :] < size, other=0.)
+    tl.store(out + idx, tl.sum(values, axis=0), idx < size)
+
+
 def gemm_splitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x: Tensor,
                         W_nbits: int, group_size: int, unpack_mask: int, elements_per_sample: int,
                         input_dtype: int, output_dtype: int, acc_dtype: int, meta_dtype:int, 
                         channel_scale_mode: int, W_group_mode: int, data_contiguous: bool, type_id:int, 
-                        meta_scale: Tensor = None,
+                        meta_scale: Tensor = None, packed_groups: bool = False,
                         ) -> Tensor: 
         
     from ..core import GEMLITE_USE_TMA
@@ -806,7 +868,18 @@ def gemm_splitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, s
     M_CLOSEST = gemm_m_bucket(M, input_dtype)
 
     native_atomic = (output_dtype in [DType.FP16.value, DType.FP32.value]) or gpu_supports_bfloat16_atomicadd()
-    output = torch.empty((M, N), device=W_q.device, dtype=DTYPE_TO_TORCH[output_dtype] if native_atomic else torch.float32)
+    packed_splits = 0
+    if packed_groups:
+        # Target four CTAs per SM. Bound scratch and keep every split nonempty.
+        sm_count = torch.cuda.get_device_properties(x.device).multi_processor_count
+        target = triton.cdiv(4 * sm_count, N // 64)
+        packed_splits = min(32, triton.next_power_of_2(target))
+        while packed_splits > K // group_size:
+            packed_splits //= 2
+    if packed_splits > 1:
+        output = torch.empty((packed_splits, M, N), device=x.device, dtype=torch.float32)
+    else:
+        output = torch.empty((M, N), device=W_q.device, dtype=DTYPE_TO_TORCH[output_dtype] if native_atomic else torch.float32)
     
     grid = lambda META: (triton.cdiv(M, META['BLOCK_SIZE_M']) * triton.cdiv(N, META['BLOCK_SIZE_N']), META['SPLIT_K'])
 
@@ -834,14 +907,14 @@ def gemm_splitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, s
         ###############################################
         x.stride(0), x.stride(1),
         W_q.stride(0), W_q.stride(1),
-        output.stride(0), output.stride(1),
+        output.stride(-2), output.stride(-1),
         stride_meta_a_m, stride_meta_a_g,
         0 if use_5d_scales else scales.stride(0), 0 if use_5d_scales else scales.stride(1),
         ################################################
         load_scales_as_block = load_scales_as_block,
-        input_dtype  = DTYPE_TO_TRITON[input_dtype],
+        input_dtype  = TORCH_DTYPE_TO_TRITON[x.dtype] if load_scales_as_block else DTYPE_TO_TRITON[input_dtype],
         output_dtype = TORCH_DTYPE_TO_TRITON[output.dtype],
-        acc_dtype    = DTYPE_TO_TRITON[acc_dtype],
+        acc_dtype    = tl.float32 if packed_splits else DTYPE_TO_TRITON[acc_dtype],
         meta_dtype   = DTYPE_TO_TRITON[meta_dtype],
         ################################################
         channel_scale_mode  = channel_scale_mode,
@@ -852,8 +925,13 @@ def gemm_splitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, s
         use_5d_scales       = use_5d_scales,
         meta_scale_norm_ptr = meta_scale,
         warp_specialize     = config.WARP_SPECIALIZE,
+        **({'packed_splits': packed_splits} if not load_scales_as_block else {}),
     )
 
+    if packed_splits > 1:
+        result = torch.empty((M, N), device=x.device, dtype=DTYPE_TO_TORCH[output_dtype])
+        _reduce_splitk[(triton.cdiv(M * N, 256),)](output, result, M * N, packed_splits, 256)
+        return result
     if(not native_atomic):
         output = output.to(DTYPE_TO_TORCH[output_dtype])
 

@@ -15,7 +15,6 @@ from .dtypes import *
 from .triton_kernels import *
 from .triton_kernels.utils import gpu_supports_float16_acc, IS_HIP
 from .triton_kernels import utils
-from .triton_kernels.grouped_int4 import grouped_int4
 
 from .bitpack import (
     pack_weights_over_cols_triton,
@@ -87,7 +86,16 @@ def cache_kernel_config(kernel, num_keys):
             # GEMM already passed its bucket, including the NVFP4 boundary.
             if kernel.keys[0] != 'M_CLOSEST':
                 key[0] = utils.get_closest_m(key[0])
-            key    = tuple(key)
+            # Keep ordinary six-field cache entries compatible. Packed tiles
+            # depend on the number of preallocated FP32 planes.
+            if 'packed_splits' in kernel.keys:
+                splits = k[kernel.keys.index('packed_splits')]
+                if splits:
+                    key.append(splits)
+            key = tuple(key)
+            if 'use_5d_scales' in kernel.keys:
+                key = utils.mx_config_key(key, k[kernel.keys.index('input_dtype')],
+                                         k[kernel.keys.index('use_5d_scales')])
             k_config[str(key)] = kernel_cache[k].all_kwargs()
     return k_config
 
@@ -302,11 +310,15 @@ def forward_functional(
         and meta_args[9] == 0 and meta_args[10] == 4 and not scaled_activations
         and w.dtype == torch.int32 and scales.dtype == zeros.dtype == torch.bfloat16
         and w.is_contiguous() and scales.is_contiguous() and zeros.is_contiguous()
-        and x.shape[1] % 64 == 0 and out_features % 64 == 0
+        and x.shape[1] >= group_size and x.shape[1] % group_size == 0
+        and out_features > 0 and out_features % 64 == 0
         and scales.shape == zeros.shape == (x.shape[1] // 64, out_features)
     )
     if grouped_decode and batch_size > 2:
-        out = grouped_int4(x, w, scales, zeros).view(out_shape)
+        out = GEMLITE_TRITON_MAPPING["GEMM_SPLITK"].forward(
+            x, w, scales, zeros, scales_x, *meta_args[1:-1], data_contiguous, type_id,
+            meta_scale=meta_scale, packed_groups=True,
+        ).view(out_shape)
     elif grouped_decode:
         # Use a separate FP32 reduction buffer. The optional GEMV output
         # cache is indexed by shape only and can contain BF16 tensors.

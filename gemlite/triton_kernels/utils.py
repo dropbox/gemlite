@@ -185,6 +185,15 @@ def gemm_m_bucket(m, input_dtype):
     return bucket
 
 
+def mx_config_key(key, a_dtype, use_5d_scales):
+    # A16W4 and A4W4 NVFP4 share a weight type ID. Their A tiles have
+    # different footprints, so do not reuse packed activation configs.
+    if key[5] == DType.NVFP4.value * 100 + 4 and a_dtype in (tl.bfloat16, tl.float16):
+        dtype = torch.bfloat16 if a_dtype == tl.bfloat16 else torch.float16
+        return (*key, str(dtype), use_5d_scales)
+    return key
+
+
 def _mx_decode_operands(nargs, kwargs):
     # Group-scaled 4-bit weights, either packed E2M1 or E4M3 activations.
     if IS_HIP or not kwargs['load_scales_as_block'] or kwargs['use_5d_scales']:
@@ -198,8 +207,58 @@ def _mx_decode_smem(nargs, bm, bn, bk, stages):
     packed_a = 2 if nargs['a_ptr'].dtype == torch.uint8 else 1
     a = bm * (bk // packed_a) * nargs['a_sizeof']
     b = bn * (bk // nargs['elements_per_sample']) * nargs['b_sizeof']
-    scales = (bm + bn) * (bk // nargs['group_size'])
+    scale_rows = bn if nargs['a_ptr'].dtype == torch.bfloat16 else bm + bn
+    scales = scale_rows * (bk // nargs['group_size'])
     return max((a + b + scales) * max(stages - 1, 1), bm * bn * 2)
+
+
+def use_mx_weight_only_decode(nargs, kwargs, setting):
+    return (setting == 'fast' and not IS_HIP and nargs['M'] <= 128
+            and kwargs['load_scales_as_block'] and not kwargs['use_5d_scales']
+            and kwargs['channel_scale_mode'] == 0 and nargs['group_size'] == 16
+            and nargs['elements_per_sample'] == 2 and nargs['a_ptr'].dtype == torch.bfloat16)
+
+
+def mx_weight_only_configs(nargs, *, split_k):
+    """BF16 inputs with packed FP4 weights and 2D E4M3 scales."""
+    m, n, k = nargs['M'], nargs['N'], nargs['K']
+    device = nargs['a_ptr'].device.index
+    sm_count = torch.cuda.get_device_properties(device).multi_processor_count
+    limit = driver.active.utils.get_device_properties(device)['max_shared_mem']
+    bm = min(64, max(16, next_power_of_2(m)))
+    # Try narrow column tiles for parallelism and long K tiles to amortize
+    # unpacking. Only the 5D descriptor path requires N tiles of at least 128.
+    tiles = [(bm, 64, 128, 4, 3), (bm, 128, 128, 4, 3),
+             (bm, 64, 256, 4, 3), (bm, 128, 256, 8, 2)]
+    if bm == 16:
+        tiles.extend([(16, 32, 256, 2, 3), (16, 64, 256, 4, 2)])
+    elif bm == 32:
+        tiles.extend([(16, 64, 128, 4, 3), (16, 128, 256, 8, 2)])
+    else:
+        tiles.extend([(16, 64, 128, 4, 4), (32, 64, 256, 4, 3),
+                      (32, 128, 128, 4, 4), (64, 128, 128, 8, 4),
+                      (64, 256, 128, 8, 3)])
+    if m > 64:
+        tiles.extend([(64, 128, 128, 4, 4), (128, 128, 128, 8, 3)])
+    for bm, bn, bk, warps, stages in tiles:
+        while stages > 1 and _mx_decode_smem(nargs, bm, bn, bk, stages) > limit:
+            stages -= 1
+        blocks = triton.cdiv(m, bm) * triton.cdiv(n, bn)
+        parts = (1,)
+        if split_k and blocks < sm_count:
+            parts = (2, 4) if blocks * 2 < sm_count and k >= 2 * bk else (1, 2, 4)
+        for count in parts:
+            if count > triton.cdiv(k, bk):
+                continue
+            params = dict(BLOCK_SIZE_M=bm, BLOCK_SIZE_N=bn, BLOCK_SIZE_K=bk,
+                          GROUP_SIZE_M=8, A_load_order=0, NUM_STAGES=stages)
+            if split_k:
+                params['SPLIT_K'] = count
+            else:
+                params.update(a_evict='evict_last', b_evict='evict_first',
+                              meta_evict_policy='evict_first')
+            yield triton.Config(params, num_warps=warps, num_stages=stages,
+                                pre_hook=init_to_zero('c_ptr') if count > 1 else None)
 
 
 def use_mx_decode_pruner(nargs, kwargs, setting):

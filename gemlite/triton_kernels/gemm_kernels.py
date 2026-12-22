@@ -29,7 +29,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
     load_scales_as_block = kwargs['load_scales_as_block']
     channel_scale_mode = kwargs.get('channel_scale_mode', 0)
     if(MATMUL_TYPE in GEMLITE_TRITON_CONFIG_CACHE):
-        signature = str((nargs['M_CLOSEST'], n, k, g, e, t))
+        key = (nargs['M_CLOSEST'], n, k, g, e, t)
+        if load_scales_as_block:
+            key = mx_config_key(key, kwargs['input_dtype'], kwargs['use_5d_scales'])
+        signature = str(key)
         cached = GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE].get(signature)
         # The disk cache omits scale layout. Widening a cached 2D tile for
         # 5D scales can exceed shared memory, so retune it.
@@ -62,6 +65,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
 
             yield triton.Config(config, num_stages=num_stages, num_warps=num_warps)
             return
+
+    if use_mx_weight_only_decode(nargs, kwargs, AUTOTUNE_SETTING):
+        yield from mx_weight_only_configs(nargs, split_k=False)
+        return
 
     if use_mx_decode_pruner(nargs, kwargs, AUTOTUNE_SETTING):
         yield from prune_mx_decode(configs, nargs, split_k=False)
@@ -516,7 +523,7 @@ def gemm_INT_kernel(
 
 @triton.autotune(
     configs = get_autotune_config(),
-    key = KEYS + ['use_5d_scales'],
+    key = KEYS + ['input_dtype', 'use_5d_scales'],
     prune_configs_by = {'early_config_prune': lambda _c, _n, **_kw: list(kernel_config_pruner(_c, _n, **_kw))},
     use_cuda_graph = AUTOTUNE.USE_CUDA_GRAPH,
 )
@@ -580,7 +587,7 @@ def gemm_MX_kernel(
     pid_m, pid_n = swizzle_tile(pid, M, N, BLOCK_SIZE_M, BLOCK_SIZE_N, GROUP_SIZE_M)
     num_pid_k = tl.cdiv(K, BLOCK_SIZE_K)
 
-    a_ptr_dtype: tl.constexpr = a_ptr.dtype.element_ty
+    a_ptr_dtype: tl.constexpr = input_dtype
     if(a_ptr_dtype == tl.float16):
         a_dtype: tl.constexpr = "fp16"
         elements_per_sample_a: tl.constexpr = 1
@@ -708,9 +715,9 @@ def gemm_MX_kernel(
             scale_a_mask_k = ((offs_k_scales[None, :] + k_m) < (K // group_size)) if not EVEN_K else True
             scale_a_mask = scale_a_mask_m & scale_a_mask_k
             scales_a = load_ptr(scales_a_ptrs + k_m * stride_meta_a_g, scale_a_mask, meta_evict_policy, not (EVEN_M and EVEN_K))
-        # Native activations are not microscaled. Triton 3.7 expects a null
-        # lhs scale here; a synthetic E8M0-one tensor breaks SM120 lowering.
-        elif group_size == 32 and (a_dtype == "bf16" or a_dtype == "fp16"):
+        # Native BF16 is unscaled. A synthetic scale of one can force a
+        # redundant multiply and shared-memory round trip before the MMA.
+        elif a_dtype == "bf16" or (group_size == 32 and a_dtype == "fp16"):
             scales_a = None
         else:
             scales_a = scales_a_1s
@@ -805,7 +812,7 @@ def gemm_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x
         stride_meta_a_m, stride_meta_a_g,
         0 if use_5d_scales else scales.stride(0), 0 if use_5d_scales else scales.stride(1),
         load_scales_as_block = load_scales_as_block,
-        input_dtype  = DTYPE_TO_TRITON[input_dtype],
+        input_dtype  = TORCH_DTYPE_TO_TRITON[x.dtype] if load_scales_as_block else DTYPE_TO_TRITON[input_dtype],
         output_dtype = TORCH_DTYPE_TO_TRITON[output.dtype],
         acc_dtype    = DTYPE_TO_TRITON[acc_dtype],
         meta_dtype   = DTYPE_TO_TRITON[meta_dtype],
