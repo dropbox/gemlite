@@ -415,6 +415,14 @@ def gpu_supports_bfloat16_atomicadd():
     #Triton tl.atomic_add doens't support bfloat16 on older GPUs.
     return (GPU_COMPUTE_CAPABILITY >= 9) and GEMLITE_USE_NATIVE_ATOMIC_BFP16
 
+def splitk_output_dtype(input_dtype, output_dtype, elements_per_sample):
+    # Repeated BF16 atomic adds lose precision for packed weight-only projections.
+    if output_dtype == DType.BF16.value:
+        if not gpu_supports_bfloat16_atomicadd() or (input_dtype == DType.BF16.value and elements_per_sample > 1):
+            return torch.float32
+    return DTYPE_TO_TORCH[output_dtype]
+
+
 NUM_SMS = torch.cuda.get_device_properties("cuda").multi_processor_count
 def get_num_SMs(device):
     #return torch.cuda.get_device_properties(device).multi_processor_count

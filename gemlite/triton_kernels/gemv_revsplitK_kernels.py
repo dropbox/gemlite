@@ -475,24 +475,23 @@ def gemv_revsplitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor
                                                    W_nbits: int, group_size: int, unpack_mask: int, elements_per_sample: int, 
                                                    input_dtype: int, output_dtype: int, acc_dtype: int, meta_dtype:int, 
                                                    channel_scale_mode: int, W_group_mode: int, data_contiguous: bool, type_id: int,
-                                                   meta_scale: float = 0.0, use_output_cache: bool = True,
+                                                   meta_scale: float = 0.0,
                                                    ) -> Tensor:
     
 
     M, K, N = x.shape[0], x.shape[1], W_q.shape[1]
     #assert K == W_q.shape[0] * elements_per_sample, "Invalid Input Shapes"
 
-    native_atomic = (output_dtype in [DType.FP16.value, DType.FP32.value]) or gpu_supports_bfloat16_atomicadd()
-    kernel_output_dtype = (DTYPE_TO_TORCH[output_dtype] if native_atomic else torch.float32)
-
-    if use_output_cache and KERNEL_CACHE.ENABLE and M == 1:
-        if (M, N) not in KERNEL_CACHE.CACHE:
-            KERNEL_CACHE.CACHE[(M, N)] = {
+    kernel_output_dtype = splitk_output_dtype(input_dtype, output_dtype, elements_per_sample)
+    if KERNEL_CACHE.ENABLE and M == 1:
+        key = (M, N, W_q.device, kernel_output_dtype)
+        if key not in KERNEL_CACHE.CACHE:
+            KERNEL_CACHE.CACHE[key] = {
                 "data": torch.empty((KERNEL_CACHE.CACHE_SIZE, M, N), device=W_q.device, dtype=kernel_output_dtype),
                 "ptr": 0,
             }
 
-        entry = KERNEL_CACHE.CACHE[(M, N)]
+        entry = KERNEL_CACHE.CACHE[key]
         # CUDA graph capture: reset ptr once per entry so batch-zero gets captured
         capturing = torch.cuda.is_current_stream_capturing()
         if capturing and not entry.get("_capture_reset", False):
@@ -553,10 +552,7 @@ def gemv_revsplitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor
         dump_b_val         = 0.001 if(W_group_mode in [0, 1] and acc_dtype == tl.float16 and W_nbits == 8) else 0, #Warning: Only use with INT8
     )
 
-    if(not native_atomic):
-        output = output.to(DTYPE_TO_TORCH[output_dtype])
-
-    return output
+    return output.to(DTYPE_TO_TORCH[output_dtype])
 
 
 class gemv_revsplitK:
