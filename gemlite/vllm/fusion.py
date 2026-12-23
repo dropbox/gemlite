@@ -106,6 +106,8 @@ def install_activation_fusion():
     from vllm.model_executor.model_loader import utils
 
     original = utils.finalize_model_weights
+    if getattr(original, "_gemlite_activation_fusion", False):
+        return
 
     @wraps(original)
     def finalize(model, *args, **kwargs):
@@ -113,4 +115,5 @@ def install_activation_fusion():
         fuse_activation_quantization(model)
         return result
 
+    finalize._gemlite_activation_fusion = True
     utils.finalize_model_weights = finalize

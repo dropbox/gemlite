@@ -259,23 +259,39 @@ def test_mx_rejects_nvfp4_scale_format():
     ("1", "1", True),
 ])
 def test_activation_quantization_flag(monkeypatch, enable, fuse, expected):
-    from gemlite.vllm import fusion
+    from vllm.model_executor.model_loader import utils
 
-    calls = []
+    # Exercise the real enable path without changing vLLM's global registries.
     monkeypatch.setattr(backend, "_APPLIED", False)
     monkeypatch.setattr(backend, "_ENABLED", set())
+    monkeypatch.setattr(backend, "_PATCHED", True)
+    monkeypatch.setattr(backend, "_OVERRIDES", {})
+    monkeypatch.setattr(backend, "_build_overrides", lambda: {})
+    monkeypatch.setattr(backend, "_register_v2_methods", lambda: None)
+    monkeypatch.setattr(backend, "load_cache", lambda: None)
+
+    def original(model):
+        return model
+
+    monkeypatch.setattr(utils, "finalize_model_weights", original)
+    monkeypatch.delenv("VLLM_GEMLITE_ENABLE_LIST", raising=False)
     monkeypatch.delenv("VLLM_GEMLITE_ONTHEFLY_QUANT", raising=False)
     for key, value in (("VLLM_GEMLITE_ENABLE", enable), ("VLLM_GEMLITE_FUSE_ACT_QUANT", fuse)):
         if value is None:
             monkeypatch.delenv(key, raising=False)
         else:
             monkeypatch.setenv(key, value)
-    monkeypatch.setattr(backend, "enable_gemlite", lambda _: backend._ENABLED.add("A8W8_MXFP_DYNAMIC"))
-    monkeypatch.setattr(fusion, "install_activation_fusion", lambda: calls.append(True))
     backend.patch_vllm()
     backend.patch_vllm()
     assert bool(backend._ENABLED) == (enable == "1")
-    assert len(calls) == int(expected)
+    assert (utils.finalize_model_weights is not original) == expected
+
+    # Explicit enablement also works after an initially disabled plugin registered.
+    backend.enable_gemlite(["A8W8_MXFP_DYNAMIC"])
+    installed = utils.finalize_model_weights
+    assert (installed is not original) == (fuse != "0")
+    backend.enable_gemlite(["A8W8_FP8_DYNAMIC"])
+    assert utils.finalize_model_weights is installed
 
 
 def _empty_module(cls):

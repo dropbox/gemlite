@@ -259,11 +259,8 @@ def mx_dot_scaled(a, scales_a, a_dtype: tl.constexpr, b, scales_b, b_dtype: tl.c
 
 
 def mx_config_key(key, a_dtype, use_5d_scales, transposed_dot_scaled):
-    # A16W4 and A4W4 NVFP4 share a weight type ID. Their A tiles have
-    # different footprints, so do not reuse packed activation configs.
-    if key[5] == DType.NVFP4.value * 100 + 4 and a_dtype in ("torch.bfloat16", "torch.float16"):
-        key = (*key, a_dtype, use_5d_scales)
-    # Existing saved configurations were tuned for the regular operand order.
+    # The same weight type can use packed or 16-bit activations and 2D or 5D scales.
+    key = (*key, a_dtype, use_5d_scales)
     return (*key, 'transposed') if transposed_dot_scaled else key
 
 

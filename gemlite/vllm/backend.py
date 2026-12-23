@@ -495,6 +495,12 @@ def _build_overrides() -> dict[str, type]:
     return o
 
 
+def _maybe_install_activation_fusion():
+    if os.getenv("VLLM_GEMLITE_FUSE_ACT_QUANT", _VLLM_ENV_DEFAULTS["VLLM_GEMLITE_FUSE_ACT_QUANT"]) == "1":
+        from .fusion import install_activation_fusion
+        install_activation_fusion()
+
+
 def enable_gemlite(names: Optional[Iterable[str]] = None) -> None:
     """Swap vLLM's quant-config registry so requested types load through
     gemlite. `names=None` enables every type in `SUPPORTED`."""
@@ -544,6 +550,8 @@ def enable_gemlite(names: Optional[Iterable[str]] = None) -> None:
             except Exception:
                 pass
 
+    if _ENABLED:
+        _maybe_install_activation_fusion()
     logger.warning("gemlite enabled for: %s", sorted(_ENABLED))
 
 
@@ -607,11 +615,7 @@ def patch_vllm() -> None:
         else:
             from .onthefly import set_onthefly_quant
             set_onthefly_quant(skip_modules=skip_modules, **preset)
-
-    fuse = os.getenv("VLLM_GEMLITE_FUSE_ACT_QUANT", _VLLM_ENV_DEFAULTS["VLLM_GEMLITE_FUSE_ACT_QUANT"])
-    if fuse == "1" and (_ENABLED or mode in _ONTHEFLY_PRESETS):
-        from .fusion import install_activation_fusion
-        install_activation_fusion()
+            _maybe_install_activation_fusion()
 
     logger.warning("gemlite vLLM patch applied (mode=%s)", mode)
 

@@ -84,6 +84,26 @@ class TestMXDecodeConfigs(unittest.TestCase):
                             self.assertEqual(c.kwargs['BLOCK_SIZE_K'] % (4 * group), 0)
 
 
+    @unittest.skipUnless(torch.cuda.get_device_capability()[0] >= 9, "Requires TMA")
+    def test_mx_cache_separates_scale_layouts(self):
+        from unittest.mock import patch
+        from gemlite import core
+
+        self.addCleanup(gemlite.enable_tma, core.GEMLITE_USE_TMA)
+        weight = torch.ones((256, 128), device=device, dtype=torch.uint8)
+        scales = torch.full((256, 8), 127, device=device, dtype=torch.uint8).view(torch.float8_e8m0fnu)
+        processor = A4W4_MXFP_dynamic(device=device, dtype=compute_dtype)
+        for path, m in (("GEMM_SPLITK", 4), ("GEMM", 64)):
+            kernel = core.GEMLITE_TRITON_MAPPING[path].kernel[1]
+            x = torch.ones((m, 256), device=device, dtype=compute_dtype)
+            with self.subTest(path=path), patch.object(kernel, "cache", {}):
+                for tma in (False, True):
+                    gemlite.enable_tma(tma)
+                    layer = processor.from_packed_weights(weight, scales=scales)
+                    self.assertEqual(layer.scales.ndim, 5 if tma else 2)
+                    layer(x)
+                self.assertEqual(len(core.cache_kernel_config(kernel, 6)), 2)
+
     def test_fast_mx_scale_layouts(self):
         from unittest.mock import patch
         from gemlite.dtypes import DType

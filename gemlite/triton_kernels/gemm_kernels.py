@@ -32,9 +32,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             key = mx_config_key(key, kwargs['input_dtype'], kwargs['use_5d_scales'], kwargs['transposed_dot_scaled'])
         signature = str(key)
         cached = GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE].get(signature)
-        # The disk cache omits scale layout. Widening a cached 2D tile for
-        # 5D scales can exceed shared memory, so retune it.
-        if cached is not None and not (kwargs['use_5d_scales'] and cached['BLOCK_SIZE_N'] < 128):
+        if cached is not None:
             config     = copy.deepcopy(cached)
             num_stages = config.pop('num_stages')
             num_warps  = config.pop('num_warps')
@@ -49,11 +47,6 @@ def kernel_config_pruner(configs, nargs, **kwargs):
             config.pop('EVEN_M', None)
             config.pop('EVEN_K', None)
             config.pop('EVEN_N', None)
-
-            # Adjust 5D TMA compatibility for cached configs
-            if kwargs['use_5d_scales']:
-                while (config['BLOCK_SIZE_K'] // g) % 4 != 0:
-                    config['BLOCK_SIZE_K'] *= 2
 
             # INT Block-quant (mode==5): clamp block sizes <= BLOCK_QUANT_SIZE
             if channel_scale_mode == 5:

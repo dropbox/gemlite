@@ -422,6 +422,16 @@ def scale_activations_mxfp8_torch(
     return W_q, scales
 
 
+def _pack_fp4_torch(x: Tensor) -> Tensor:
+    # E2M1 midpoint ties go to the even code, including signed zero.
+    v = x.abs()
+    code = ((v > 0.25).to(torch.uint8) + (v >= 0.75)
+            + (v > 1.25) + (v >= 1.75)
+            + (v > 2.5) + (v >= 3.5) + (v > 5.0))
+    code |= torch.signbit(x).to(torch.uint8) << 3
+    return code[:, ::2] | (code[:, 1::2] << 4)
+
+
 @torch.compile(fullgraph=True)
 def scale_activations_mxfp4_torch(tensor: Tensor) -> Tuple[Tensor, Tensor]:
     group_size: int = 32
@@ -444,21 +454,7 @@ def scale_activations_mxfp4_torch(tensor: Tensor) -> Tuple[Tensor, Tensor]:
     scales = (2 ** torch.ceil(torch.log2(scales))).clamp_(eps)
 
     W_q = W_flat / scales
-    if(pad_rows > 0):
-        W_q = W_q.view(post_pad_shape)[:inter_shape[0], :]
-
-    #1) Map to closest index
-    device_index = W_q.device.index
-
-    W_q = (
-        (W_q.view(-1, 1) - fp4_values[device_index].to(W_q.dtype).view(1, -1))
-        .abs()
-        .argmin(dim=1)
-        .to(torch.uint8)
-        .view(inter_shape)
-    )
-    #2) Pack
-    W_q = (W_q[:,::2] | W_q[:,1::2] << 4).to(torch.uint8)
+    W_q = _pack_fp4_torch(W_q.view(post_pad_shape)[:inter_shape[0]])
 
     #Reshape scales
     scales = (
@@ -492,22 +488,8 @@ def scale_activations_nvfp4_torch(tensor: Tensor, meta_scale=None) -> Tuple[Tens
     scales *= meta_scales
     scales = scales.clamp(max=max_fp8).to(fp8_dtype).to(W_flat.dtype)
 
-    W_q = W_flat / (scales / meta_scales)
-    if(pad_rows > 0):
-        W_q = W_q.view(post_pad_shape)[:inter_shape[0], :]
-
-    #1) Map to closest index
-    device_index = W_q.device.index
-
-    W_q = (
-        (W_q.view(-1, 1) - fp4_values[device_index].to(W_q.dtype).view(1, -1))
-        .abs()
-        .argmin(dim=1)
-        .to(torch.uint8)
-        .view(inter_shape)
-    )
-    #2) Pack
-    W_q = (W_q[:,::2] | W_q[:,1::2] << 4).to(torch.uint8)
+    W_q = W_flat / (scales / meta_scales).clamp_min(eps)
+    W_q = _pack_fp4_torch(W_q.view(post_pad_shape)[:inter_shape[0]])
 
     #Reshape scales
     scales = (

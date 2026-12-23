@@ -104,6 +104,8 @@ class TestActivationQuantization(unittest.TestCase):
         x = torch.tensor([values + [-v for v in values]], device="cuda").repeat(1, 2)
         expected = torch.tensor([[0x20, 0x42, 0x64, 0x76, 0xA8, 0xCA, 0xEC, 0xFE]],
                                 dtype=torch.uint8, device="cuda").repeat(1, 2)
+        torch.testing.assert_close(q.scale_activations_mxfp4_torch(x)[0], expected)
+        torch.testing.assert_close(q.scale_activations_nvfp4_torch(x, meta_scale=x.new_ones(1))[0], expected)
         for ptx in {False, q.GEMLITE_ENABLE_PTX_FP4_PACK}:
             with patch.object(q, "GEMLITE_ENABLE_PTX_FP4_PACK", ptx):
                 torch.testing.assert_close(q.scale_activations_mxfp4(x)[0], expected)
