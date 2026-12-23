@@ -9,8 +9,7 @@ from torch import nn
 from vllm.model_executor.layers import activation
 from vllm.model_executor.layers.linear import RowParallelLinear
 
-from gemlite.core import GemLiteLinearTriton
-from gemlite.dtypes import DType
+from gemlite.core import GemLiteLinearTriton, supports_pre_activation
 from gemlite.triton_kernels.utils import is_gated_activation
 
 logger = logging.getLogger(__name__)
@@ -86,8 +85,7 @@ def fuse_activation_quantization(model):
         if not isinstance(gl, GemLiteLinearTriton):
             continue
         gl.pre_activation = "none"
-        if (not gl.scaled_activations or gl.channel_scale_mode != 4
-                or gl.input_dtype not in (DType.NVFP4, DType.MXFP4, DType.MXFP8)):
+        if not gl.scaled_activations or not supports_pre_activation(gl.input_dtype, gl.channel_scale_mode):
             continue
         name = _activation_name(act)
         if name is None:

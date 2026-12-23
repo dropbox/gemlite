@@ -323,15 +323,19 @@ def test_fuse_activation_quantization(name, approximate, mode):
     gl.in_features = 128
     gl.scaled_activations = True
     gl.input_dtype = DType.MXFP8
-    gl.channel_scale_mode = 2
+    gl.channel_scale_mode = 3
     assert not fuse_activation_quantization(mlp)
     gl.channel_scale_mode = 4
     up.output_size_per_partition += 1
     assert not fuse_activation_quantization(mlp)
     assert mlp.act_fn is act
     up.output_size_per_partition -= 1
-    for dtype in (DType.NVFP4, DType.MXFP4, DType.MXFP8):
+    for dtype, scale_mode in (
+        (DType.NVFP4, 4), (DType.MXFP4, 4), (DType.MXFP8, 4), (DType.MXFP8, 2),
+        (DType.FP8, 3), (DType.FP8, 5), (DType.INT8, 3), (DType.INT8, 5),
+    ):
         gl.input_dtype = dtype
+        gl.channel_scale_mode = scale_mode
         assert fuse_activation_quantization(mlp) == {(mode, dtype.name): 1}
         assert isinstance(mlp.act_fn, torch.nn.Identity)
         assert gl.pre_activation == mode

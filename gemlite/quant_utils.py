@@ -220,29 +220,62 @@ class WeightQuantizerMXFP:
 ####################################################################################################################
 #INT8 / FP8 per-token activations
 ####################################################################################################################
-@torch.compile(fullgraph=True)
-def scale_activations_per_token_torch(
-    tensor: Tensor, w_dtype: torch.dtype, fp32_scale: bool = True
-) -> Tuple[Tensor, Tensor]:
+def _activation_width(tensor, pre_activation):
+    gated = is_gated_activation(pre_activation)
+    if not gated and pre_activation not in ("none", "silu", "gelu", "gelu_tanh", "relu2"):
+        raise ValueError(f"Unknown pre_activation: {pre_activation!r}")
+    width = tensor.shape[-1]
+    if not width or (gated and width % 2):
+        raise ValueError(f"Invalid input width {width} for {pre_activation}")
+    return width // 2 if gated else width
 
+
+def _pre_activation_torch(tensor, pre_activation):
+    # Keep this outside the compiled reference so Inductor preserves the
+    # rounding to input dtype before the FP32 scale reduction.
+    if pre_activation == "none":
+        return tensor
+    width = _activation_width(tensor, pre_activation)
+    x = tensor[..., :width].float()
+    if pre_activation in ("silu", "silu_and_mul"):
+        x = torch.nn.functional.silu(x)
+    elif pre_activation == "relu2":
+        x = torch.relu(x).square()
+    else:
+        approx = "tanh" if pre_activation in ("gelu_tanh", "gelu_tanh_and_mul") else "none"
+        x = torch.nn.functional.gelu(x, approximate=approx)
+    if is_gated_activation(pre_activation):
+        x = x * tensor[..., width:].float()
+    return x.to(tensor.dtype)
+
+
+@triton.jit
+def _load_activation(ptrs, mask, up_offset: tl.constexpr, pre_activation: tl.constexpr):
+    x = tl.load(ptrs, mask=mask, other=None if mask is None else 0.)
+    return pre_activation_function(x, pre_activation, ptrs + up_offset, mask)
+
+
+def scale_activations_per_token_torch(
+    tensor: Tensor, w_dtype: torch.dtype, fp32_scale: bool = True, *, pre_activation: str = "none",
+) -> Tuple[Tensor, Tensor]:
+    tensor = _pre_activation_torch(tensor, pre_activation)
+    return _scale_activations_per_token_torch(tensor, w_dtype, fp32_scale)
+
+
+@torch.compile(fullgraph=True)
+def _scale_activations_per_token_torch(tensor, w_dtype, fp32_scale):
     min_val, max_val = get_dtype_range(w_dtype)
     if fp32_scale:
         tensor = tensor.to(torch.float32, copy=False)
-    out_shape = tensor.shape
-    out = tensor.view(-1, tensor.shape[-1])
+    out = tensor.reshape(-1, tensor.shape[-1])
     scales = torch.abs(out).amax(axis=1, keepdim=True)
-    # if(fp32_scale):
-    #     scales = scales.to(torch.float32)
     scales.div_(max_val)
     scales.clamp_(min=1e-6)
-    out = tensor / scales
-    out.clamp_(min_val, max_val)
-
+    out = (out / scales).clamp_(min_val, max_val)
     if not w_dtype.is_floating_point:
         out.round_()
+    return out.to(dtype=w_dtype).view(tensor.shape), scales
 
-    out = out.to(dtype=w_dtype)    
-    return out.view(out_shape), scales
 
 @triton.jit
 def round_triton_nvidia(tensor):
@@ -258,88 +291,80 @@ else:
     round_triton = round_triton_nvidia
 
 
+_BLOCK_ALIGNMENT = {"EVEN_M": lambda args: args["M"] % args["BLOCK_SIZE_M"] == 0}
+
+
 @triton.autotune(
     configs=[
         triton.Config({'BLOCK_SIZE_M': 1}, num_warps=8, num_stages=1),
         triton.Config({'BLOCK_SIZE_M': 2}, num_warps=8, num_stages=1),
         triton.Config({'BLOCK_SIZE_M': 4}, num_warps=8, num_stages=1),
     ],
-    key=['M_CLOSEST', 'K']
+    key=['M_CLOSEST', 'K', 'OUTPUT_K', 'PRE_ACTIVATION'],
 )
+@triton.heuristics(_BLOCK_ALIGNMENT)
 @triton.jit
 def scale_activations_per_token_triton_kernel(
     tensor_ptr, scale_ptr, y_ptr,
-    M, K, M_CLOSEST,
-    stride_m: tl.constexpr, 
-    stride_k: tl.constexpr, 
+    M, K: tl.constexpr, M_CLOSEST,
+    stride_m: tl.constexpr, stride_k: tl.constexpr,
     stride_sm: tl.constexpr,
-    min_val: tl.constexpr, 
-    max_val: tl.constexpr,
-    fp32_scale: tl.constexpr, 
-    ROUND: tl.constexpr,
-    BLOCK_SIZE_M: tl.constexpr, 
-    BLOCK_SIZE_K: tl.constexpr,
+    min_val: tl.constexpr, max_val: tl.constexpr,
+    fp32_scale: tl.constexpr, ROUND: tl.constexpr,
+    PRE_ACTIVATION: tl.constexpr, OUTPUT_K: tl.constexpr,
+    BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_K: tl.constexpr,
+    EVEN_M: tl.constexpr,
 ):
     start_pid = tl.program_id(0)
     num_programs = tl.num_programs(0)
     num_tiles = tl.cdiv(M, BLOCK_SIZE_M)
-    
     offs_k = tl.arange(0, BLOCK_SIZE_K)
-    k_mask = offs_k < K
 
     for pid_m in range(start_pid, num_tiles, num_programs):
         offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-        m_mask = offs_m < M
-        mask = m_mask[:, None] & k_mask[None, :]
-
-        offsets = offs_m[:, None] * stride_m + offs_k[None, :] * stride_k
-        tensor = tl.load(tensor_ptr + offsets, mask=mask, other=0.0)
-        
+        mask = tile_mask(offs_m, offs_k, M, K, EVEN_M, K == BLOCK_SIZE_K)
+        offsets = offs_m[:, None].to(tl.int64) * stride_m + offs_k[None, :] * stride_k
+        tensor = _load_activation(tensor_ptr + offsets, mask, K * stride_k, PRE_ACTIVATION)
         if fp32_scale:
             tensor = tensor.to(tl.float32)
-            
+
         scales_x = tl.max(tl.abs(tensor), axis=1) / max_val
         scales_x = tl.maximum(scales_x, 1e-6)
         tensor = tensor / scales_x[:, None]
         tensor = tl.minimum(tl.maximum(tensor, min_val), max_val)
-
         if ROUND:
             tensor = round_triton(tensor)
-        
-        tl.store(y_ptr + offsets, tensor, mask=mask)
-        tl.store(scale_ptr + offs_m * stride_sm, scales_x, mask=m_mask)
-        
+
+        # Input rows may be strided or contain both gate and up.
+        out = y_ptr + offs_m[:, None].to(tl.int64) * OUTPUT_K + offs_k[None, :]
+        tl.store(out, tensor, mask=tile_mask(offs_m, offs_k, M, OUTPUT_K, EVEN_M, OUTPUT_K == BLOCK_SIZE_K))
+        tl.store(scale_ptr + offs_m * stride_sm, scales_x, mask=None if EVEN_M else offs_m < M)
+
 
 def scale_activations_per_token_triton(
-    tensor: torch.Tensor, w_dtype: torch.dtype, fp32_scale: bool = True
-) -> Tuple[torch.Tensor, torch.Tensor]:
-    
+    tensor: Tensor, w_dtype: torch.dtype, fp32_scale: bool = True, *,
+    pre_activation: str = "none", output_width=None,
+) -> Tuple[Tensor, Tensor]:
     min_val, max_val = get_dtype_range(w_dtype)
-    
-    x_shape = tensor.shape
-    tensor = tensor.view(-1, tensor.shape[-1])
-    M, K = tensor.shape
-    
-    scales = torch.empty((M, 1), dtype=torch.float32 if fp32_scale else tensor.dtype, device=tensor.device)
-    y = torch.empty((M, K), dtype=w_dtype, device=tensor.device)
-
-    grid = lambda META: (min(NUM_SMS, triton.cdiv(M, META['BLOCK_SIZE_M'])), )
-
-    BLOCK_SIZE_K = triton.next_power_of_2(K)
-    ROUND = not w_dtype.is_floating_point
-
-    M_CLOSEST = get_closest_m(M)
-    scale_activations_per_token_triton_kernel[grid](
-        tensor, scales, y,
-        M, K, M_CLOSEST,
-        tensor.stride(0), tensor.stride(1),
-        scales.stride(0),
-        min_val=min_val, max_val=max_val,
-        fp32_scale=fp32_scale, ROUND=ROUND,
-        BLOCK_SIZE_K=BLOCK_SIZE_K
-    )
-
-    return y.view(x_shape), scales
+    k = _activation_width(tensor, pre_activation)
+    out_k = k if output_width is None else output_width
+    if out_k < k:
+        raise ValueError("Invalid quantized output width")
+    x = tensor.reshape(-1, tensor.shape[-1])
+    m = x.shape[0]
+    scales = torch.empty((m, 1), dtype=torch.float32 if fp32_scale else tensor.dtype, device=tensor.device)
+    y = torch.empty((*tensor.shape[:-1], out_k), dtype=w_dtype, device=tensor.device)
+    if m:
+        grid = lambda meta: (min(NUM_SMS, triton.cdiv(m, meta['BLOCK_SIZE_M'])),)
+        scale_activations_per_token_triton_kernel[grid](
+            x, scales, y, m, k, get_closest_m(m),
+            x.stride(0), x.stride(1), scales.stride(0),
+            min_val=min_val, max_val=max_val,
+            fp32_scale=fp32_scale, ROUND=not w_dtype.is_floating_point,
+            PRE_ACTIVATION=pre_activation, OUTPUT_K=out_k,
+            BLOCK_SIZE_K=triton.next_power_of_2(out_k),
+        )
+    return y, scales
 
 
 ####################################################################################################################
@@ -524,16 +549,15 @@ def _prune_activation_configs(configs, named_args, **kwargs):
     ]
 
 
-def _activation_input(tensor, group_size, pre_activation):
-    if not is_gated_activation(pre_activation) and pre_activation not in ("none", "silu", "gelu", "gelu_tanh", "relu2"):
-        raise ValueError(f"Unknown pre_activation: {pre_activation!r}")
-    width = tensor.shape[-1]
-    parts = 2 if is_gated_activation(pre_activation) else 1
-    if not width or width % parts:
-        raise ValueError(f"Invalid input width {width} for {pre_activation}")
-    x = tensor.contiguous().view(-1, width)
+def _activation_input(tensor, group_size, pre_activation, output_width=None):
+    width = _activation_width(tensor, pre_activation)
+    x = tensor.contiguous().view(-1, tensor.shape[-1])
     # Keep each row independent. Only the packed output has a padded last group.
-    k = triton.cdiv(width // parts, group_size) * group_size
+    k = triton.cdiv(width, group_size) * group_size
+    if output_width is not None:
+        if output_width < k or output_width % group_size:
+            raise ValueError("Invalid quantized output width")
+        k = output_width
     return x, k, triton.cdiv(x.shape[0], group_size) * group_size
 
 
@@ -547,14 +571,13 @@ _ACTIVATION_ALIGNMENT = {
 
 
 @triton.jit
-def _activation_tile(X, rows, cols, M, STRIDE: tl.constexpr,
+def _activation_tile(X, rows, cols, M, K: tl.constexpr, STRIDE: tl.constexpr,
                      PRE_ACTIVATION: tl.constexpr, EVEN_M: tl.constexpr):
     # The up projection starts at the logical width, before any K padding.
     width: tl.constexpr = STRIDE // 2 if is_gated_activation(PRE_ACTIVATION) else STRIDE
-    mask = tile_mask(rows, cols, M, width, EVEN_M, width % cols.shape[0] == 0)
+    mask = tile_mask(rows, cols, M, width, EVEN_M, width == K and K % cols.shape[0] == 0)
     ptrs = X + rows[:, None].to(tl.int64) * STRIDE + cols[None, :]
-    x = tl.load(ptrs, mask=mask, other=None if mask is None else 0.)
-    return pre_activation_function(x, PRE_ACTIVATION, ptrs + width, mask).to(tl.float32)
+    return _load_activation(ptrs, mask, width, PRE_ACTIVATION).to(tl.float32)
 
 
 @triton.jit
@@ -600,7 +623,7 @@ def _fp4_tile(X, Y, S, M, M_PADDED, K: tl.constexpr, STRIDE: tl.constexpr,
               BM: tl.constexpr, BK: tl.constexpr, EVEN_M: tl.constexpr, EVEN_PADDED_M: tl.constexpr):
     rows = tile_m * BM + tl.arange(0, BM)
     cols = tile_k * BK + tl.arange(0, BK)
-    x = _activation_tile(X, rows, cols, M, STRIDE, PRE_ACTIVATION, EVEN_M)
+    x = _activation_tile(X, rows, cols, M, K, STRIDE, PRE_ACTIVATION, EVEN_M)
     groups = tl.reshape(x, (BM * BK // GROUP_SIZE, GROUP_SIZE))
     amax = tl.max(tl.abs(groups), axis=1, keep_dims=True)
     if GROUP_SIZE == 16:
@@ -651,7 +674,7 @@ def scale_activations_mxfp8_triton_kernel(
 ):
     rows = tl.program_id(0) * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
     cols = tl.program_id(1) * BLOCK_SIZE_K + tl.arange(0, BLOCK_SIZE_K)
-    x = _activation_tile(X, rows, cols, M, STRIDE, PRE_ACTIVATION, EVEN_M)
+    x = _activation_tile(X, rows, cols, M, K, STRIDE, PRE_ACTIVATION, EVEN_M)
     groups = tl.reshape(x, (BLOCK_SIZE_M * BLOCK_SIZE_K // 32, 32))
     amax = tl.max(tl.abs(groups), axis=1, keep_dims=True)
     scale, encoded = next_power_of_2_triton(amax / MAX_VAL, -30)
@@ -689,7 +712,7 @@ def _nvfp4_global_scale(X, META, AMAX, COUNTER, STATE, M, K: tl.constexpr,
     for tile in range(tl.program_id(0), tiles, tl.num_programs(0)):
         rows = (tile // tiles_k) * BM + tl.arange(0, BM)
         cols = (tile % tiles_k) * BK + tl.arange(0, BK)
-        x = _activation_tile(X, rows, cols, M, STRIDE, PRE_ACTIVATION, EVEN_M)
+        x = _activation_tile(X, rows, cols, M, K, STRIDE, PRE_ACTIVATION, EVEN_M)
         local_max = tl.maximum(local_max, tl.max(tl.abs(x)))
 
     # Publish the scale and epoch together. Only the last program resets scratch.
@@ -713,7 +736,7 @@ def _nvfp4_global_scale(X, META, AMAX, COUNTER, STATE, M, K: tl.constexpr,
 
 @triton.autotune(
     configs=_activation_configs(),
-    key=['M_CLOSEST', 'STRIDE', 'PRE_ACTIVATION', 'PTX_PACK', 'DYNAMIC'],
+    key=['M_CLOSEST', 'K', 'STRIDE', 'PRE_ACTIVATION', 'PTX_PACK', 'DYNAMIC'],
     prune_configs_by={'early_config_prune': _prune_activation_configs},
 )
 @triton.heuristics(_ACTIVATION_ALIGNMENT)
@@ -777,9 +800,9 @@ def scale_activations_mxfp4_triton(
 
 
 def scale_activations_nvfp4_triton(
-    tensor: Tensor, meta_scale=None, *, pre_activation: str = "none",
+    tensor: Tensor, meta_scale=None, *, pre_activation: str = "none", output_width=None,
 ) -> Tuple[Tensor, Tensor, Tensor]:
-    x, k, padded = _activation_input(tensor, 16, pre_activation)
+    x, k, padded = _activation_input(tensor, 16, pre_activation, output_width)
     m = x.shape[0]
     out = torch.empty((m, k // 2), device=x.device, dtype=torch.uint8)
     scales = torch.empty((padded, k // 16), device=x.device, dtype=torch.float8_e4m3fn)
@@ -810,13 +833,18 @@ def scale_activations_nvfp4_triton(
 ####################################################################################################################
 from .triton_kernels.config import BLOCK_QUANT_SIZE
 
-@torch.compile(fullgraph=True)
 def scale_activations_per_block_torch(
-    tensor: Tensor, w_dtype: torch.dtype, block_size: int = BLOCK_QUANT_SIZE,
+    tensor: Tensor, w_dtype: torch.dtype, block_size: int = BLOCK_QUANT_SIZE, *, pre_activation: str = "none",
 ) -> Tuple[Tensor, Tensor]:
+    tensor = _pre_activation_torch(tensor, pre_activation)
+    return _scale_activations_per_block_torch(tensor, w_dtype, block_size)
+
+
+@torch.compile(fullgraph=True)
+def _scale_activations_per_block_torch(tensor, w_dtype, block_size):
     min_val, max_val = get_dtype_range(w_dtype)
     out_shape = tensor.shape
-    tensor = tensor.to(torch.float32, copy=False).view(-1, tensor.shape[-1])
+    tensor = tensor.float().reshape(-1, tensor.shape[-1])
     M, K = tensor.shape
     assert K % block_size == 0, "K must be divisible by block_size for per-block activation quantization."
 
@@ -832,9 +860,6 @@ def scale_activations_per_block_torch(
     return out, scales.contiguous()
 
 
-_BLOCK_ALIGNMENT = {"EVEN_M": lambda args: args["M"] % args["BLOCK_SIZE_M"] == 0}
-
-
 # Flatten the row and group axes to compute one amax per quantization block.
 @triton.autotune(
     configs=[
@@ -847,7 +872,7 @@ _BLOCK_ALIGNMENT = {"EVEN_M": lambda args: args["M"] % args["BLOCK_SIZE_M"] == 0
         triton.Config({'BLOCK_SIZE_M': 8,  'BLOCK_SIZE_K': 1024}, num_warps=8, num_stages=2),
         triton.Config({'BLOCK_SIZE_M': 16, 'BLOCK_SIZE_K': 512},  num_warps=8, num_stages=2),
     ],
-    key=['M_CLOSEST', 'K'],
+    key=['M_CLOSEST', 'K', 'GROUP_SIZE', 'PRE_ACTIVATION'],
 )
 @triton.heuristics(_BLOCK_ALIGNMENT)
 @triton.jit
@@ -856,7 +881,7 @@ def scale_activations_per_block_triton_kernel(
     M, K: tl.constexpr, M_CLOSEST,
     stride_m: tl.constexpr, stride_k: tl.constexpr,
     stride_sm: tl.constexpr, stride_sg: tl.constexpr,
-    ROUND: tl.constexpr,
+    ROUND: tl.constexpr, PRE_ACTIVATION: tl.constexpr,
     min_val: tl.constexpr, max_val: tl.constexpr,
     GROUP_SIZE: tl.constexpr,
     BLOCK_SIZE_M: tl.constexpr, BLOCK_SIZE_K: tl.constexpr,
@@ -871,8 +896,8 @@ def scale_activations_per_block_triton_kernel(
     offs_k = pid_k * BLOCK_SIZE_K + tl.arange(0, BLOCK_SIZE_K)
     mask = tile_mask(offs_m, offs_k, M, K, EVEN_M, K % BLOCK_SIZE_K == 0)
 
-    offsets = offs_m[:, None] * stride_m + offs_k[None, :] * stride_k
-    x = tl.load(tensor_ptr + offsets, mask=mask, other=None if mask is None else 0.0).to(tl.float32)
+    offsets = offs_m[:, None].to(tl.int64) * stride_m + offs_k[None, :] * stride_k
+    x = _load_activation(tensor_ptr + offsets, mask, K * stride_k, PRE_ACTIVATION).to(tl.float32)
 
     x_flat = tl.reshape(x, (FLAT_M, GROUP_SIZE))
     amax = tl.max(tl.abs(x_flat), axis=1)
@@ -883,7 +908,7 @@ def scale_activations_per_block_triton_kernel(
         xq = round_triton(xq)
 
     xq = tl.reshape(xq, (BLOCK_SIZE_M, BLOCK_SIZE_K)).to(y_ptr.dtype.element_ty)
-    tl.store(y_ptr + offs_m[:, None] * K + offs_k[None, :], xq, mask=mask)
+    tl.store(y_ptr + offs_m[:, None].to(tl.int64) * K + offs_k[None, :], xq, mask=mask)
 
     scales_2d = tl.reshape(scales_x, (BLOCK_SIZE_M, GROUPS_PER_BLOCK))
     offs_g = pid_k * GROUPS_PER_BLOCK + tl.arange(0, GROUPS_PER_BLOCK)
@@ -892,28 +917,25 @@ def scale_activations_per_block_triton_kernel(
 
 
 def scale_activations_per_block_triton(
-    tensor: Tensor, w_dtype: torch.dtype, block_size: int = BLOCK_QUANT_SIZE,
+    tensor: Tensor, w_dtype: torch.dtype, block_size: int = BLOCK_QUANT_SIZE, *, pre_activation: str = "none",
 ) -> Tuple[Tensor, Tensor]:
     min_val, max_val = get_dtype_range(w_dtype)
-    x_shape = tensor.shape
-    tensor = tensor.view(-1, tensor.shape[-1])
-    M, K = tensor.shape
+    K = _activation_width(tensor, pre_activation)
+    x = tensor.reshape(-1, tensor.shape[-1])
+    M = x.shape[0]
     assert K % block_size == 0, "K must be divisible by block_size for per-block activation quantization."
 
     scales = torch.empty((M, K // block_size), dtype=torch.float32, device=tensor.device)
-    y = torch.empty((M, K), dtype=w_dtype, device=tensor.device)
-    M_CLOSEST = get_closest_m(M)
-    grid = lambda META: (triton.cdiv(M, META['BLOCK_SIZE_M']), triton.cdiv(K, META['BLOCK_SIZE_K']))
-    scale_activations_per_block_triton_kernel[grid](
-        tensor, scales, y,
-        M, K, M_CLOSEST,
-        tensor.stride(0), tensor.stride(1),
-        scales.stride(0), scales.stride(1),
-        ROUND=not w_dtype.is_floating_point,
-        min_val=min_val, max_val=max_val,
-        GROUP_SIZE=block_size,
-    )
-    return y.view(x_shape), scales
+    y = torch.empty((*tensor.shape[:-1], K), dtype=w_dtype, device=tensor.device)
+    if M:
+        grid = lambda meta: (triton.cdiv(M, meta['BLOCK_SIZE_M']), triton.cdiv(K, meta['BLOCK_SIZE_K']))
+        scale_activations_per_block_triton_kernel[grid](
+            x, scales, y, M, K, get_closest_m(M),
+            x.stride(0), x.stride(1), scales.stride(0), scales.stride(1),
+            ROUND=not w_dtype.is_floating_point, PRE_ACTIVATION=pre_activation,
+            min_val=min_val, max_val=max_val, GROUP_SIZE=block_size,
+        )
+    return y, scales
 
 
 ####################################################################################################################

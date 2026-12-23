@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import unittest
+from functools import partial
 from unittest.mock import patch
 
 import torch
@@ -44,6 +45,58 @@ class TestActivationQuantization(unittest.TestCase):
                     scales = actual[1]
                     self.assertEqual(scales.shape, (64 if group == 32 else 48, 96 // group))
                     self.assertTrue((scales[35:].float() == identity).all())
+
+    def test_fp8_int8_pre_activation(self):
+        for quantize, k in ((q.scale_activations_per_token, 301),
+                            (q.scale_activations_per_block, 384)):
+            # Strided reads, dense stores, and a partial final tile.
+            x = torch.arange(15 * 4 * k, device="cuda").reshape(3, 5, 4 * k)
+            x = ((x % 17 - 8) / 4).bfloat16()[..., ::2]
+            gate, up = x.chunk(2, dim=-1)
+            for mode, value in (("silu", F.silu(gate.float())),
+                                ("gelu", F.gelu(gate.float())),
+                                ("gelu_tanh", F.gelu(gate.float(), approximate="tanh")),
+                                ("relu2", F.relu(gate.float()).square())):
+                modes = [(mode, gate, value)]
+                if mode != "relu2":
+                    modes.append((mode + "_and_mul", x, value * up.float()))
+                for activation, inp, ref in modes:
+                    for dtype in (torch.int8, torch.float8_e4m3fn):
+                        with self.subTest(k=k, activation=activation, dtype=dtype):
+                            actual = quantize(inp, dtype, pre_activation=activation)
+                            expected = quantize(ref.bfloat16().contiguous(), dtype)
+                            self.assertEqual(actual[0].shape, (3, 5, k))
+                            for a, b in zip(actual, expected):
+                                torch.testing.assert_close(a.view(torch.uint8), b.view(torch.uint8))
+
+    def test_gated_quantization_reference(self):
+        # Round the product once, before computing the scale.
+        x = torch.linspace(-2, 3, 10 * 768, device="cuda").view(2, 5, 768).bfloat16()
+        gate, up = x.chunk(2, -1)
+        activated = (F.silu(gate.float()) * up.float()).bfloat16()
+        for fn in (q.scale_activations_per_token_torch, q.scale_activations_per_block_torch):
+            actual = fn(x, torch.int8, pre_activation="silu_and_mul")
+            expected = fn(activated, torch.int8)
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    def test_fp8_int8_gated_linear(self):
+        from gemlite.helper import A8W8_fp8_dynamic, A8W8_int8_dynamic
+
+        source = torch.nn.Linear(384, 256, bias=False, device="cuda", dtype=torch.bfloat16)
+        x = source.weight.new_zeros((2, 5, 768))
+        x[..., 383] = 1
+        x[..., -1] = torch.arange(1, 11, device="cuda").view(2, 5)
+        gate, up = x.chunk(2, dim=-1)
+        activated = (F.silu(gate.float()) * up.float()).bfloat16()
+        for cls in (A8W8_fp8_dynamic, A8W8_int8_dynamic):
+            for block in (False, True):
+                with self.subTest(processor=cls.__name__, block=block):
+                    layer = cls(block_quant=block).from_linear(source, del_orig=False)
+                    expected = layer(activated)
+                    layer.pre_activation = "silu_and_mul"
+                    torch.testing.assert_close(layer(x), expected)
+                    with self.assertRaisesRegex(ValueError, "width"):
+                        layer(x[..., :-2])
 
     def test_fp4_midpoints_and_packing(self):
         # Amax 6 gives scale 1. E2M1 ties round to even, low nibble first.
@@ -150,19 +203,25 @@ class TestActivationQuantization(unittest.TestCase):
         gate, up = x.chunk(2, dim=-1)
         activated = (F.gelu(gate.float(), approximate="tanh") * up.float()).bfloat16()
         for processor in (A4W4_MXFP_dynamic(), A4W4_NVFP_dynamic(),
-                          A8W8_MXFP_dynamic(post_scale=False)):
+                          A8W8_MXFP_dynamic(post_scale=False), A8W8_MXFP_dynamic(post_scale=True)):
             layer = processor.from_linear(source, del_orig=False)
-            expected = layer(activated)
-            self.assertTrue((expected > 0).all())
-            layer.pre_activation = "gelu_tanh_and_mul"
-            torch.testing.assert_close(layer(x), expected)
+            with patch.object(F, "pad", side_effect=AssertionError("unexpected activation padding")):
+                expected = layer(activated)
+                self.assertTrue((expected > 0).all())
+                layer.pre_activation = "gelu_tanh_and_mul"
+                torch.testing.assert_close(layer(x), expected)
             with self.assertRaisesRegex(ValueError, "width"):
                 layer(x[..., :64])
 
     def test_invalid_activation_and_width(self):
+        # 384 input columns are aligned, but the 192-column product is not.
+        with self.assertRaisesRegex(AssertionError, "divisible"):
+            q.scale_activations_per_block(torch.ones((3, 384), device="cuda"),
+                                          torch.int8, pre_activation="silu_and_mul")
         x = torch.ones((3, 96), device="cuda")
         for fn in (q.scale_activations_mxfp4, q.scale_activations_mxfp8,
-                   q.scale_activations_nvfp4):
+                   q.scale_activations_nvfp4, partial(q.scale_activations_per_token, w_dtype=torch.int8),
+                   partial(q.scale_activations_per_block, w_dtype=torch.int8)):
             with self.assertRaisesRegex(ValueError, "pre_activation"):
                 fn(x, pre_activation="unknown")
             with self.assertRaisesRegex(ValueError, "width"):
