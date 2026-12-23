@@ -69,9 +69,9 @@ GEMLITE_TRITON_CONFIG_CACHE  = {} #Global config cache for all the kernels
 _GROUP_SIZE_WARNED           = False
 GEMLITE_USE_TMA              = False # Set to False for faster MXFP8 on sm_120
 GEMLITE_ENABLE_PTX_FP4_PACK  = False # Set to True for hardware e2m1x2 FP4 packing (requires CUDA 13.0+ ptxas)
+GEMLITE_TRANSPOSED_DOT_SCALED = True
 GEMLITE_FAST_NVFP4           = False
 GEMLITE_NVFP4_META_SCALES    = []  # Pre-allocated per-GPU meta_scale tensors
-GEMLITE_NVFP4_INPUT_SCALES: dict = {}  # per-layer calibrated scale, keyed by W_q.data_ptr()
 
 ###################################################################################
 #Utils
@@ -83,8 +83,14 @@ def cache_kernel_config(kernel, num_keys):
     if(len(kernel_cache) > 0):
         for k in kernel_cache:
             key    = list(k[:num_keys])
-            key[0] = utils.get_closest_m(key[0]) #restrict batch-size
-            key    = tuple(key)
+            # GEMM already passed its bucket, including the NVFP4 boundary.
+            if kernel.keys[0] != 'M_CLOSEST':
+                key[0] = utils.get_closest_m(key[0])
+            key = tuple(key)
+            if 'use_5d_scales' in kernel.keys:
+                key = utils.mx_config_key(key, k[kernel.keys.index('input_dtype')],
+                                         k[kernel.keys.index('use_5d_scales')],
+                                         k[kernel.keys.index('transposed_dot_scaled')])
             k_config[str(key)] = kernel_cache[k].all_kwargs()
     return k_config
 
@@ -106,6 +112,11 @@ def set_acc_dtype(dtype):
 def enable_tma(enabled: bool = True):
     global GEMLITE_USE_TMA
     GEMLITE_USE_TMA = enabled
+
+def set_transposed_dot_scaled(enabled: bool = True):
+    """Compute MX GEMM and split-K as (B.T @ A.T).T. Set before CUDA graph capture."""
+    global GEMLITE_TRANSPOSED_DOT_SCALED
+    GEMLITE_TRANSPOSED_DOT_SCALED = enabled
 
 #Enable/disable Triton warp specialization.
 def enable_warp_specialize(enabled: bool = True):
@@ -193,14 +204,11 @@ def get_matmul_type(
     group_size: int = None,
     elements_per_sample: int = None,
 ):
-    gemm_limit = 64
-    if batch_size >= gemm_limit:
-        return "GEMM"
-    gemv_limit = 4 if (W_nbits < 8 and not mx_dtype) else 2 # previous 1
-    if batch_size > gemv_limit:
-        return "GEMM_SPLITK"
-    else:
+    if batch_size <= 2:
         return get_default_gemv(W_nbits, mx_dtype, group_size, elements_per_sample)
+    if batch_size <= 32:
+        return "GEMM_SPLITK"
+    return "GEMM"
 
 #######################################################################################################################
 def enable_activation_scaling(batch_size):
@@ -213,6 +221,14 @@ def enable_activation_scaling(batch_size):
     #return batch_size >= 2 #TODO: Needs Triton fix https://github.com/triton-lang/triton/pull/9577
 
 
+def supports_pre_activation(dtype: DType, channel_scale_mode: int) -> bool:
+    if dtype in FP8_INT8_DTYPES:
+        return channel_scale_mode in (2, 3, 5)
+    if dtype == DType.MXFP8:
+        return channel_scale_mode in (2, 4)
+    return dtype in (DType.MXFP4, DType.NVFP4) and channel_scale_mode == 4
+
+
 #Main functional forward call
 @torch.library.custom_op("gemlite::forward_functional", mutates_args=())
 def forward_functional(
@@ -221,6 +237,7 @@ def forward_functional(
     tensor_args: List[Tensor],
     meta_args: List[int],
     matmul_type: int = -1, #-1: auto, >=0: manual
+    pre_activation: str = "none",
 ) -> Tensor:
     
     data_contiguous = bool(meta_args[-1])
@@ -242,6 +259,26 @@ def forward_functional(
     x_dtype = x.dtype
 
     scaled_activations = bool(meta_args[0]) and enable_activation_scaling(batch_size)
+    width = x.shape[-1]
+    if pre_activation != "none":
+        if not scaled_activations or not supports_pre_activation(DType(input_dtype), meta_args[9]):
+            raise ValueError("Fused activation requires a supported dynamic activation quantizer")
+        if utils.is_gated_activation(pre_activation):
+            if width % 2:
+                raise ValueError("Gated activation requires equally sized gate and up projections")
+            width //= 2
+
+    # The quantizer reads the logical width and writes zeros up to the packed K.
+    # In particular, the up projection starts at width, before any padding.
+    output_width = None
+    if pre_activation != "none" or (meta_args[0] and width % GemLiteLinearTriton.MIN_SIZE):
+        packed_k = tensor_args[0].shape[0] * meta_args[4]
+        if packed_k != width:
+            if not (scaled_activations and is_mx_dtype(input_dtype)
+                    and 0 < packed_k - width < GemLiteLinearTriton.MIN_SIZE):
+                raise ValueError("Activation output width does not match packed weight width")
+            output_width = packed_k
+
     #Dynamic activation quantization
     scales_x = None
     meta_scale = 0.0
@@ -250,28 +287,33 @@ def forward_functional(
         channel_scale_mode = meta_args[9]
 
         if(input_dtype in FP8_INT8_DTYPES and channel_scale_mode == 5): #INT8 / FP8 block quantization
-            x, scales_x = scale_activations_per_block(x, w_dtype=DTYPE_TO_TORCH[input_dtype.value])
+            x, scales_x = scale_activations_per_block(x, w_dtype=DTYPE_TO_TORCH[input_dtype.value], pre_activation=pre_activation)
 
         elif(input_dtype in FP8_INT8_DTYPES): #INT8 / FP8
-            x, scales_x = scale_activations_per_token(x, w_dtype=DTYPE_TO_TORCH[input_dtype.value])
+            x, scales_x = scale_activations_per_token(x, w_dtype=DTYPE_TO_TORCH[input_dtype.value], pre_activation=pre_activation)
 
         elif(input_dtype in [DType.MXFP8] and channel_scale_mode == 4): #MXPF8
-            x, scales_x = scale_activations_mxfp8(x, w_dtype=torch.float8_e4m3fn)
+            x, scales_x = scale_activations_mxfp8(x, w_dtype=torch.float8_e4m3fn, pre_activation=pre_activation)
 
         elif(input_dtype in [DType.MXFP8] and channel_scale_mode == 2): #MXPF8 with post-scale for the activations
-            x, scales_x = scale_activations_per_token(x, w_dtype=torch.float8_e4m3fn)
+            x, scales_x = scale_activations_per_token(
+                x, w_dtype=torch.float8_e4m3fn, pre_activation=pre_activation, output_width=output_width)
 
         elif(input_dtype in [DType.MXFP4] and channel_scale_mode == 4): #MXPF4
-            x, scales_x = scale_activations_mxfp4(x)
+            x, scales_x = scale_activations_mxfp4(x, pre_activation=pre_activation)
 
-        elif(input_dtype in [DType.NVFP4] and channel_scale_mode == 4): #NVPF4: TODO
-            meta_scale = tensor_args[3]
-            _static_meta = GEMLITE_NVFP4_INPUT_SCALES.get(tensor_args[0].data_ptr()) \
-                if GEMLITE_NVFP4_INPUT_SCALES else None
-            if _static_meta is None and GEMLITE_FAST_NVFP4:
-                _static_meta = GEMLITE_NVFP4_META_SCALES[x.device.index]
-            x, scales_x, meta_scale_a = scale_activations_nvfp4(x, meta_scale=_static_meta)
-            meta_scale = 1.0 / (meta_scale * meta_scale_a)
+        elif input_dtype == DType.NVFP4 and channel_scale_mode == 4:
+            if len(tensor_args) > 4:
+                # Calibrated layers supply the quantizer scale and final GEMM alpha.
+                input_meta_scale, meta_scale = tensor_args[4:]
+                x, scales_x, _ = scale_activations_nvfp4(
+                    x, meta_scale=input_meta_scale, pre_activation=pre_activation, output_width=output_width)
+            else:
+                # Fast mode can be toggled after loading the layer.
+                static = GEMLITE_NVFP4_META_SCALES[x.device.index] if GEMLITE_FAST_NVFP4 else None
+                x, scales_x, meta_scale_a = scale_activations_nvfp4(
+                    x, meta_scale=static, pre_activation=pre_activation, output_width=output_width)
+                meta_scale = 1.0 / (tensor_args[3] * meta_scale_a)
 
     # For weight-only NVFP4 (group_size=16): pass stored meta_scale to the kernel
     if not scaled_activations and meta_args[2] == 16:
@@ -289,13 +331,10 @@ def forward_functional(
             x.shape[0], W_nbits, is_mx_dtype(input_dtype), group_size, elements_per_sample
         )
 
-    out = (
-        GEMLITE_TRITON_MAPPING[matmul_type_str]
-        .forward(
-            x, *tensor_args[:3], scales_x, *meta_args[1:-1], data_contiguous, type_id, meta_scale=meta_scale
-        )
-        .view(out_shape)
-    )
+    out = GEMLITE_TRITON_MAPPING[matmul_type_str].forward(
+        x, *tensor_args[:3], scales_x, *meta_args[1:-1], data_contiguous, type_id,
+        meta_scale=meta_scale,
+    ).view(out_shape)
 
     if bias is not None:
         out += bias
@@ -309,6 +348,7 @@ def forward_functional_fake(
     tensor_args: List[Tensor],
     meta_args: List[int],
     matmul_type: int = -1,
+    pre_activation: str = "none",
 ) -> Tensor:
     out_features = tensor_args[0].shape[1]
     return torch.empty(x.shape[:-1] + (out_features,), device=x.device, dtype=x.dtype)
@@ -409,6 +449,7 @@ class GemLiteLinearTriton(torch.nn.Module):
             self.scaled_activations = scaled_activations
 
         #Default forward
+        self.pre_activation = "none"
         self.forward = self.forward_auto_no_warmup
 
         # Register the serialized checkpoint schema up front so fresh modules
@@ -420,6 +461,8 @@ class GemLiteLinearTriton(torch.nn.Module):
         self.register_buffer("metadata",   torch.empty(0, dtype=torch.int32))
         self.register_buffer("orig_shape", torch.empty(0, dtype=torch.int32))
         self.register_buffer("meta_scale", torch.tensor(0.0, dtype=torch.float32))
+        self.register_buffer("input_meta_scale", None)
+        self.register_buffer("alpha", None, persistent=False)
         # bias mirrors nn.Linear: key appears in state_dict only when populated.
         self.register_parameter("bias", None)
 
@@ -450,6 +493,16 @@ class GemLiteLinearTriton(torch.nn.Module):
         # nn.Linear-style: name appears in state_dict() only when populated.
         self._clear_slot(name)
         self.register_parameter(name, None)
+
+    def _set_nvfp4_input_scale(self, input_meta_scale):
+        """Store the calibrated quantizer multiplier and derive GEMM alpha once."""
+        if input_meta_scale is None:
+            self.input_meta_scale = self.alpha = None
+            return
+        self.input_meta_scale = input_meta_scale.detach().to(
+            device=self.W_q.device, dtype=torch.float32
+        ).reshape(1)
+        self.alpha = 1.0 / (self.meta_scale * self.input_meta_scale)
 
     def _save_to_state_dict(self, destination, prefix, keep_vars):
         # Rebuild metadata from live attributes to ensure consistency
@@ -545,6 +598,7 @@ class GemLiteLinearTriton(torch.nn.Module):
             "meta_scale",
             torch.tensor(_ms, device=_device, dtype=torch.float32),
         )
+        self._set_nvfp4_input_scale(sd.get("input_meta_scale"))
 
     def load_state_dict(self, state_dict, strict=True, assign=False):
         # Backward-compat path: existing callers passing the raw checkpoint dict
@@ -557,6 +611,7 @@ class GemLiteLinearTriton(torch.nn.Module):
             "metadata":   state_dict.pop("metadata",   None),
             "orig_shape": state_dict.pop("orig_shape", None),
             "meta_scale": state_dict.pop("meta_scale", None),
+            "input_meta_scale": state_dict.pop("input_meta_scale", None),
         }
         state_dict.pop("scales_5d", None)
         self._apply_state_dict(sd)
@@ -569,7 +624,7 @@ class GemLiteLinearTriton(torch.nn.Module):
         # tensors, so we extract our keys here and delegate to _apply_state_dict
         # instead of letting nn.Module's default copy_-based loader run.
         sd = {}
-        keys = ("W_q", "bias", "scales", "zeros", "metadata", "orig_shape", "meta_scale")
+        keys = ("W_q", "bias", "scales", "zeros", "metadata", "orig_shape", "meta_scale", "input_meta_scale")
         for k in keys:
             full = prefix + k
             if full in state_dict:
@@ -607,6 +662,7 @@ class GemLiteLinearTriton(torch.nn.Module):
         # (e.g. self.zeros = int(zeros), self.bias = tensor) aren't rejected
         # by nn.Module's typed setattr. Re-registered at the end of pack().
         self._clear_pack_slots()
+        self._set_nvfp4_input_scale(None)
 
         #Check inputs
         raise_unsupported = False
@@ -841,7 +897,10 @@ class GemLiteLinearTriton(torch.nn.Module):
         meta_scale = self.meta_scale
         if not isinstance(meta_scale, torch.Tensor):
             meta_scale = torch.tensor(meta_scale, dtype=torch.float32, device=self.W_q.device)
-        return [self.W_q, self.scales, self.zeros, meta_scale]
+        args = [self.W_q, self.scales, self.zeros, meta_scale]
+        if self.input_meta_scale is not None:
+            args.extend((self.input_meta_scale, self.alpha))
+        return args
 
     def get_meta_args(self):
         return [int(self.scaled_activations),
@@ -866,6 +925,7 @@ class GemLiteLinearTriton(torch.nn.Module):
             self.get_tensor_args(),
             self.get_meta_args(),
             GEMLITE_MATMUL_TYPES_MAPPING[matmul_type],
+            pre_activation=self.pre_activation,
         )
 
     # #Main auto call without exhaustive search
@@ -875,6 +935,7 @@ class GemLiteLinearTriton(torch.nn.Module):
             self.bias,
             self.get_tensor_args(),
             self.get_meta_args(),
+            pre_activation=self.pre_activation,
         )
 
     @staticmethod

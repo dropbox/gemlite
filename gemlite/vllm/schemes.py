@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """gemlite LinearMethod schemes: FP8 block / per-tensor, NVFP4, MXFP4,
 INT8 (A16W8, A8W8), A16Wn GPTQ/HQQ, A16Wn AWQ, GGUF, and compressed-tensors
-wrappers for NVFP4/MXFP4."""
+wrappers for NVFP4/MXFP4/MXFP8."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import torch
 
 from gemlite.helper import (
     A4W4_MXFP_dynamic, A4W4_NVFP_dynamic, A8W4_MXFP_dynamic, A8W8_fp8_dynamic,
-    A8W8_int8_dynamic,
+    A8W8_int8_dynamic, A8W8_MXFP_dynamic,
     A16W2_HQQ_INT, A16W4_HQQ_INT, A16W4_MXFP, A16W4_NVFP,
     A16W8_HQQ_INT, A16W8_INT8, A16W8_FP8,
 )
@@ -42,6 +42,14 @@ except ImportError:
     from vllm.model_executor.layers.quantization.compressed_tensors.schemes import (
         CompressedTensorsW4A4Mxfp4 as _CompressedTensorsMxfp4Base,
     )
+try:
+    from vllm.model_executor.layers.quantization.compressed_tensors.schemes import (
+        CompressedTensorsW8A8Mxfp8,
+    )
+except ImportError:
+    # Older vLLM versions have no compressed-tensors MXFP8 loader.
+    CompressedTensorsW8A8Mxfp8 = None
+
 from vllm.model_executor.layers.quantization.fp8 import Fp8LinearMethod
 from vllm.model_executor.layers.quantization.utils.w8a8_utils import (
     convert_to_channelwise,
@@ -93,14 +101,14 @@ def _fp8_channel_scales(layer, weight):
     return convert_to_channelwise(scales, widths).contiguous()
 
 
-def _mxfp4_scales(layer):
+def _mx_scales(layer):
     """vLLM stores E8M0 exponent bytes; GemLite accepts typed E8M0 values."""
     scales = layer.weight_scale.data
     if scales.dtype == torch.uint8:
         return scales.view(torch.float8_e8m0fnu)
     if scales.dtype == torch.float8_e8m0fnu:
         return scales
-    raise ValueError(f"Unsupported MXFP4 weight_scale dtype: {scales.dtype}")
+    raise ValueError(f"Unsupported MX weight_scale dtype: {scales.dtype}")
 
 
 def _pick_dtype(obj, *, attr: str = "orig_dtype", default=torch.bfloat16):
@@ -513,6 +521,22 @@ class GemliteCTW8A8Int8(GemliteCTApplyMixin, CompressedTensorsW8A8Int8):
         )
 
 
+if CompressedTensorsW8A8Mxfp8 is not None:
+    class GemliteCTW8A8Mxfp8(GemliteCTApplyMixin, CompressedTensorsW8A8Mxfp8):
+        def process_weights_after_loading(self, layer):
+            w = layer.weight.data
+            scales = _mx_scales(layer)
+            if w.dtype != torch.float8_e4m3fn or scales.shape != (w.shape[0], w.shape[1] // 32):
+                raise ValueError(f"Invalid MXFP8 weights {w.dtype} {w.shape} or scales {scales.shape}")
+            helper = A8W8_MXFP_dynamic(device=w.device, dtype=layer.params_dtype, post_scale=False)
+            gl = helper.from_packed_weights(w, scales=scales)
+            # Drop the loader's unused kernel so vLLM reports the active scheme.
+            self.kernel = None
+            _attach(layer, gl, ("weight", "weight_scale"))
+else:
+    GemliteCTW8A8Mxfp8 = None
+
+
 class GemliteCTW4A4Fp4(GemliteCTApplyMixin, CompressedTensorsW4A4Fp4):
     """W4A4 NVFP4.
 
@@ -535,6 +559,8 @@ class GemliteCTW4A4Fp4(GemliteCTApplyMixin, CompressedTensorsW4A4Fp4):
             input_scale=_recip_max(layer.input_global_scale),
             packed=True,
         )
+        # Drop the loader's unused kernel so vLLM reports the active scheme.
+        self.kernel = None
         _attach(layer, gl, ("weight_packed", "weight_scale",
                             "weight_global_scale", "input_global_scale", "alpha"))
 
@@ -569,7 +595,7 @@ class GemliteCTW4A8Mxfp4(GemliteCTApplyMixin, _CompressedTensorsMxfp4Base):
             device=w.device, dtype=_pick_dtype(layer, attr="params_dtype"),
             post_scale=False,
         ).from_packed_weights(
-            weight_packed=w, scales=_mxfp4_scales(layer), bias=None,
+            weight_packed=w, scales=_mx_scales(layer), bias=None,
         )
         _attach(layer, gl, ("weight_packed", "weight_scale"))
 
@@ -582,7 +608,7 @@ class GemliteCTW4A4Mxfp4(GemliteCTApplyMixin, _CompressedTensorsMxfp4Base):
         gl = A4W4_MXFP_dynamic(
             device=w.device, dtype=_pick_dtype(layer, attr="params_dtype"),
         ).from_packed_weights(
-            weight_packed=w, scales=_mxfp4_scales(layer), bias=None,
+            weight_packed=w, scales=_mx_scales(layer), bias=None,
         )
         _attach(layer, gl, ("weight_packed", "weight_scale"))
 
@@ -595,7 +621,7 @@ class GemliteCTW4A16Mxfp4(GemliteCTApplyMixin, _CompressedTensorsMxfp4Base):
         gl = A16W4_MXFP(
             device=w.device, dtype=_pick_dtype(layer, attr="params_dtype"),
         ).from_packed_weights(
-            W_q_packed=w, scales=_mxfp4_scales(layer), bias=None,
+            W_q_packed=w, scales=_mx_scales(layer), bias=None,
         )
         _attach(layer, gl, ("weight_packed", "weight_scale"))
 

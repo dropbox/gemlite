@@ -130,6 +130,37 @@ class TestSerializationMX(unittest.TestCase):
         _check_serialization(self, gemlite_linear, matmul_type='GEMM')
         _check_serialization(self, gemlite_linear, matmul_type='GEMM_SPLITK', batch_size=2)
 
+    def test_calibrated_nvfp4_alpha(self):
+        n, k = 128, 256
+        input_scale = torch.tensor(0.17, device=device)
+        weight_scale = torch.tensor(3.1, device=device)
+        layer = A4W4_NVFP_dynamic(device=device, dtype=compute_dtype).from_packed_weights(
+            torch.full((n, k // 2), 0x22, device=device, dtype=torch.uint8),
+            scales=torch.ones((n, k // 16), device=device).to(torch.float8_e4m3fn),
+            meta_scale=weight_scale, input_scale=input_scale,
+        )
+        multiplier = (1.0 / input_scale).reshape(1)
+        expected = 1.0 / (weight_scale * multiplier)
+        self.assertTrue(torch.equal(layer.input_meta_scale, multiplier))
+        self.assertTrue(torch.equal(layer.alpha, expected))
+        self.assertIn("input_meta_scale", layer.state_dict())
+        self.assertNotIn("alpha", layer.state_dict())
+
+        _check_serialization(self, layer, matmul_type="GEMM")
+        loaded = torch.nn.Sequential(GemLiteLinearTriton())
+        loaded.load_state_dict(torch.nn.Sequential(layer).state_dict(), strict=True)
+        self.assertTrue(torch.equal(loaded[0].alpha, expected))
+        x = torch.ones((2, k), dtype=compute_dtype, device=device)
+        self.assertTrue(torch.equal(layer(x), loaded(x)))
+
+        # A legacy checkpoint has no calibration. Loading it into an existing
+        # layer must clear both the quantizer multiplier and the derived alpha.
+        legacy = layer.state_dict()
+        legacy.pop("input_meta_scale")
+        loaded[0].load_state_dict(legacy)
+        self.assertIsNone(loaded[0].input_meta_scale)
+        self.assertIsNone(loaded[0].alpha)
+        self.assertEqual(len(loaded[0].get_tensor_args()), 4)
 
 
 class TestReSerializer(unittest.TestCase):

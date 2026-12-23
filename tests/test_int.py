@@ -378,6 +378,73 @@ class TestGemLiteLinearTriton(unittest.TestCase):
 
         self.eval(gemlite_linear, ref_fn, tol=5e-3, input_fn=input_fn, _matmul_types=matmul_types)
 
+    @unittest.skipIf(not is_fp8_supported(), "FP8 required")
+    def test_block_scale_edges(self):
+        from gemlite.helper import A8W8_FP8_dynamic, A8W8_INT8_dynamic
+
+        # Only the last column contributes. Distinct row and block scales
+        # expose an incorrect scale index even when the output is finite.
+        for n, k in ((256, 256), (131, 384)):
+            weight = torch.zeros((n, k), dtype=compute_dtype, device=device)
+            weight[:128, -1] = 1
+            weight[128:, -1] = -2
+            for dynamic in (A8W8_FP8_dynamic, A8W8_INT8_dynamic):
+                layer = dynamic(device=device, dtype=compute_dtype, block_quant=True).from_weights(weight)
+                for m in (1, 10, 32):
+                    x = torch.zeros((m, k), device=device, dtype=compute_dtype)
+                    x[:, -1] = torch.arange(1, m + 1, device=device)
+                    expected = x[:, -1:] * weight[:, -1]
+                    for path in matmul_types if m == 1 else ("GEMM", "GEMM_SPLITK"):
+                        with self.subTest(dtype=dynamic.__name__, path=path, m=m, n=n, k=k):
+                            torch.testing.assert_close(layer.forward_manual(x, path), expected)
+
+    @unittest.skipIf(torch.version.hip is not None, "NVIDIA fast configs")
+    def test_channelwise_fp8_tile_width(self):
+        from gemlite.triton_kernels import gemm_kernels, gemm_splitK_kernels
+
+        # The scale group spans the full input width. Clamping after rounding
+        # would give tl.arange a non-power-of-two K tile.
+        a = torch.empty(0, device=device, dtype=fp8_dtype)
+        for kernel, m in ((gemm_kernels, 129), (gemm_splitK_kernels, 10)):
+            args = dict(a_ptr=a, b_ptr=a, M=m, M_CLOSEST=m, N=257, K=224, group_size=224,
+                        elements_per_sample=1, a_sizeof=1, b_sizeof=1,
+                        type_id=TORCH_TO_DTYPE[fp8_dtype].value * 100 + 8)
+            tiles = list(kernel.kernel_config_pruner(
+                kernel.get_fast_autotune_config_nvidia(), args, load_scales_as_block=False,
+                use_5d_scales=False, channel_scale_mode=3, input_dtype=str(a.dtype)))
+            self.assertTrue(tiles)
+            for tile in tiles:
+                width = tile.kwargs['BLOCK_SIZE_K']
+                self.assertTrue(width > 0 and width & (width - 1) == 0, tile)
+
+    @unittest.skipIf(torch.version.hip is not None, "CUDA grouped INT4 decode")
+    def test_decode_dispatch(self):
+        from gemlite.core import get_matmul_type
+
+        for group_size in (32, 64, 128, 256, None):
+            for m, expected in ((1, "GEMV_REVSPLITK"), (2, "GEMV_REVSPLITK"),
+                                (3, "GEMM_SPLITK"), (32, "GEMM_SPLITK"), (33, "GEMM")):
+                self.assertEqual(get_matmul_type(m, 4, False, group_size, 8), expected)
+        self.assertEqual(get_matmul_type(2, 1, False, 32, 32), "GEMV")
+        self.assertEqual(get_matmul_type(2, 4, True, 16, 2), "GEMM_SPLITK")
+        self.assertEqual(get_matmul_type(2, 8, False, None, 1), "GEMV_SPLITK")
+
+    def test_grouped_int4_partial_output_tiles(self):
+        # Include odd group counts, partial N tiles and both channel-wise encodings.
+        for group, k, n in ((32, 96, 31), (64, 192, 67), (128, 384, 67), (256, 768, 67),
+                            (None, 224, 67), (224, 224, 67)):
+            q = torch.arange(n * k, device=device).view(n, k).remainder(15).to(torch.uint8)
+            scales = torch.tensor([1., 2., 4.], device=device, dtype=torch.bfloat16)[:k // (group or k)].repeat(n, 1)
+            zeros = torch.full_like(scales, 7)
+            layer = GemLiteLinearTriton(4, group, k, n, input_dtype=DType.BF16, output_dtype=DType.BF16)
+            layer.pack(q, scales, zeros)
+            w = (q.float() - 7) * scales.float().repeat_interleave(group or k, dim=1)
+            for m in (1, 2, 3, 32, 33):
+                with self.subTest(group=group, m=m, n=n):
+                    x = torch.zeros((m, k), device=device, dtype=torch.bfloat16)
+                    x[:, [0, k // 3, -1]] = torch.arange(m * 3, device=device).view(m, 3).remainder(5).bfloat16()
+                    torch.testing.assert_close(layer(x).float(), x.float() @ w.T, rtol=0, atol=0)
+
     def test_low_bit_small_group_gemv_routing(self):
         from gemlite.core import get_default_gemv
 

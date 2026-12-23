@@ -6,7 +6,7 @@ quantize fp16/bf16 checkpoints on the fly at load time.
 Supported pre-quantized formats: FP8 (dynamic block and per-tensor/channel,
 weight-only), NVFP4 W4A4, MXFP4 weight-only/dynamic, INT8 weight-only and
 dynamic, GPTQ / AWQ / GPTQMarlin / AWQMarlin int4 and int8, compressed-tensors
-NVFP4/MXFP4/WNA16, GGUF (Q4_0 / Q4_1 / Q4_K / Q8_0 / Q2_K).
+NVFP4/MXFP4/MXFP8/WNA16, GGUF (Q4_0 / Q4_1 / Q4_K / Q8_0 / Q2_K).
 
 Entry points:
 - `enable_gemlite(names=None)` — route pre-quantized checkpoints through gemlite.
@@ -106,6 +106,7 @@ restrict.
 | `A8W8_FP8_DYNAMIC`   | FP8 dynamic (DeepSeek 128×128 block, per-tensor, per-channel) |
 | `A16W8_FP8`          | FP8 weight-only per-channel, dynamic activations     |
 | `A4W4_NVFP_DYNAMIC`  | NVFP4 W4A4 (ModelOpt and compressed-tensors)         |
+| `A8W8_MXFP_DYNAMIC`  | MXFP8 weights and dynamic MXFP8 activations (compressed-tensors, groups of 32) |
 | `A4W4_MXFP_DYNAMIC`  | MXFP4 dynamic                                        |
 | `A16W4_MXFP`         | MXFP4 weight-only (compressed-tensors)               |
 | `A16W8_INT8`         | INT8 weight-only                                     |
@@ -185,6 +186,7 @@ select it via `VLLM_GEMLITE_ONTHEFLY_QUANT`.
 | Name                          | Default   | Purpose                                              |
 | ----------------------------- | --------- | ---------------------------------------------------- |
 | `VLLM_GEMLITE_ENABLE`         | `0`       | Set to `"1"` to route pre-quantized checkpoints through gemlite. Required for `vllm serve` (both plugin and bootstrap paths). |
+| `VLLM_GEMLITE_FUSE_ACT_QUANT` | `1` | Fuse eligible GemLite MLP activations with input quantization. Set to `0` to disable fusion while keeping GemLite enabled. |
 | `VLLM_GEMLITE_ENABLE_LIST`    | (unset)   | Comma-separated subset of `SUPPORTED` scheme names.  |
 | `VLLM_GEMLITE_ONTHEFLY_QUANT` | (unset)   | Preset name — enables on-the-fly quantization (fp16/bf16 checkpoints only). |
 | `VLLM_GEMLITE_SKIP_MODULES`   | `lm_head,visual,vision` | Comma-separated module names to leave unquantized (on-the-fly only). |

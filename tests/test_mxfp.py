@@ -46,6 +46,90 @@ for batch_size in batch_sizes:
 	torch.random.manual_seed(manual_seed)
 	input_data[batch_size] = torch.randn((batch_size, in_features), dtype=compute_dtype, device=device) / 10.
 
+@unittest.skipIf(torch.version.hip is not None, "CUDA-only decode search")
+class TestMXDecodeConfigs(unittest.TestCase):
+    def test_fast_mx_tiles(self):
+        from unittest.mock import patch
+        from gemlite.dtypes import DType
+        from gemlite.triton_kernels import gemm_kernels, gemm_splitK_kernels
+
+        fp4 = torch.empty(0, device=device, dtype=torch.uint8)
+        fp8 = torch.empty(0, device=device, dtype=torch.float8_e4m3fn)
+        cases = ((fp4, fp4, 16, DType.NVFP4), (fp4, fp4, 32, DType.MXFP4),
+                 (fp8, fp4, 32, DType.MXFP8), (fp8, fp8, 32, DType.MXFP8))
+        for kernel in (gemm_kernels, gemm_splitK_kernels):
+            configs = kernel.get_fast_autotune_config_nvidia()
+            with patch.object(kernel, 'AUTOTUNE_SETTING', 'fast'):
+                for a, b, group, dtype in cases:
+                    args = dict(a_ptr=a, b_ptr=b, N=4096, K=4096, group_size=group,
+                                elements_per_sample=2 if b is fp4 else 1, a_sizeof=1, b_sizeof=1,
+                                type_id=dtype.value * 100 + (4 if b is fp4 else 8))
+                    kw = dict(load_scales_as_block=True, channel_scale_mode=4, input_dtype=str(a.dtype))
+                    for m in (1, 16, 17, 24, 25, 31):
+                        args.update(M=m, M_CLOSEST=m)
+                        # Aligned dimensions alone do not require a 5D scale descriptor.
+                        tiles = list(kernel.kernel_config_pruner(configs, args, use_5d_scales=False, **kw))
+                        self.assertLessEqual(len(tiles), len(configs))
+                        narrow = [c for c in tiles if c.num_warps < 4]
+                        self.assertEqual({c.kwargs['BLOCK_SIZE_N'] for c in narrow}, {16, 32})
+                        self.assertEqual(len(narrow), 2)
+                        for c in narrow:
+                            self.assertEqual(c.kwargs.get('SPLIT_K', 1), 1)
+                            self.assertIsNone(c.pre_hook)
+
+                        tma = list(kernel.kernel_config_pruner(configs, args, use_5d_scales=True, **kw))
+                        self.assertTrue(tma)
+                        for c in tma:
+                            self.assertGreaterEqual(c.kwargs['BLOCK_SIZE_N'], 128)
+                            self.assertEqual(c.kwargs['BLOCK_SIZE_K'] % (4 * group), 0)
+
+
+    @unittest.skipUnless(torch.cuda.get_device_capability()[0] >= 9, "Requires TMA")
+    def test_mx_cache_separates_scale_layouts(self):
+        from unittest.mock import patch
+        from gemlite import core
+
+        self.addCleanup(gemlite.enable_tma, core.GEMLITE_USE_TMA)
+        weight = torch.ones((256, 128), device=device, dtype=torch.uint8)
+        scales = torch.full((256, 8), 127, device=device, dtype=torch.uint8).view(torch.float8_e8m0fnu)
+        processor = A4W4_MXFP_dynamic(device=device, dtype=compute_dtype)
+        for path, m in (("GEMM_SPLITK", 4), ("GEMM", 64)):
+            kernel = core.GEMLITE_TRITON_MAPPING[path].kernel[1]
+            x = torch.ones((m, 256), device=device, dtype=compute_dtype)
+            with self.subTest(path=path), patch.object(kernel, "cache", {}):
+                for tma in (False, True):
+                    gemlite.enable_tma(tma)
+                    layer = processor.from_packed_weights(weight, scales=scales)
+                    self.assertEqual(layer.scales.ndim, 5 if tma else 2)
+                    layer(x)
+                self.assertEqual(len(core.cache_kernel_config(kernel, 6)), 2)
+
+    def test_fast_mx_scale_layouts(self):
+        from unittest.mock import patch
+        from gemlite.dtypes import DType
+        from gemlite.triton_kernels import gemm_kernels, gemm_splitK_kernels
+
+        fp8 = torch.empty(0, device=device, dtype=torch.float8_e4m3fn)
+        fp4 = torch.empty(0, device=device, dtype=torch.uint8)
+        for kernel, m in ((gemm_kernels, 1024), (gemm_splitK_kernels, 8)):
+            args = dict(a_ptr=fp8, b_ptr=fp4, M=m, M_CLOSEST=m, N=4096, K=4096, group_size=32,
+                        elements_per_sample=2, a_sizeof=1, b_sizeof=1, type_id=DType.MXFP8.value * 100 + 4)
+            configs = kernel.get_fast_autotune_config_nvidia()
+            kw = dict(load_scales_as_block=True, channel_scale_mode=4, input_dtype=str(fp8.dtype))
+            with patch.object(kernel, 'AUTOTUNE_SETTING', 'fast'):
+                tiles = list(kernel.kernel_config_pruner(configs, args, use_5d_scales=False, **kw))
+                tma = list(kernel.kernel_config_pruner(configs, args, use_5d_scales=True, **kw))
+                self.assertTrue(tma)
+                self.assertTrue(all(c.kwargs['BLOCK_SIZE_K'] >= 128 for c in tma))
+                if kernel is gemm_kernels:
+                    self.assertIn(64, {c.kwargs['BLOCK_SIZE_K'] for c in tiles})
+                else:
+                    self.assertTrue(all(c.kwargs['BLOCK_SIZE_K'] >= 128 for c in tiles))
+                    long_tiles = {c.kwargs['BLOCK_SIZE_N'] for c in tiles if c.num_warps == 4
+                                  and c.kwargs['BLOCK_SIZE_K'] == 512 and c.kwargs['SPLIT_K'] == 1}
+                    self.assertTrue({32, 64}.issubset(long_tiles))
+
+
 class TestGemliteMXFP(unittest.TestCase):
 	def eval(self, gemlite_linear, tol: float = 1e-3):
 		for batch_size in batch_sizes:
@@ -96,6 +180,26 @@ class TestGemliteMXFP(unittest.TestCase):
 		self.assertTrue(gemlite_linear.W_q.numel() * gemlite_linear.W_q.itemsize == (in_features * out_features // 2))
 		self.assertTrue(gemlite_linear.scaled_activations)
 		self.eval(gemlite_linear, tol = 1e-3)
+
+	def test_transposed_dot_scaled(self):
+		from unittest.mock import patch
+		from gemlite import core
+
+		self.addCleanup(gemlite.set_transposed_dot_scaled, core.GEMLITE_TRANSPOSED_DOT_SCALED)
+		layer = A4W4_NVFP_dynamic(device=device, dtype=compute_dtype).from_linear(linear_layer, del_orig=False)
+		for path, batch in (("GEMM", 128), ("GEMM_SPLITK", 3)):
+			kernel = core.GEMLITE_TRITON_MAPPING[path].kernel[1]
+			x = input_data[batch]
+			ref = linear_layer(x)
+			with self.subTest(path=path), patch.object(kernel, "cache", {}):
+				for enabled in (True, False, True):
+					gemlite.set_transposed_dot_scaled(enabled)
+					y = layer.forward_manual(x, matmul_type=path)
+					self.assertLess((y - ref).abs().mean().item(), 2e-3)
+
+				index = kernel.keys.index("transposed_dot_scaled")
+				self.assertEqual({key[index] for key in kernel.cache}, {True, False})
+				self.assertEqual(len(core.cache_kernel_config(kernel, 6)), 2)
 
 	def test_A4W4_NVFP_dynamic(self):
 		gemlite_linear = A4W4_NVFP_dynamic(device=device, dtype=compute_dtype).from_linear(linear_layer, del_orig=False)

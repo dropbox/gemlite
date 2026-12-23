@@ -373,8 +373,8 @@ def gemv_INT_splitK_kernel(
     #Inputs
     a_ptrs  = a_ptr + (offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak)  
     b_ptrs  = b_ptr + ((offs_bk[:, None] // elements_per_sample) * stride_bk + offs_bn[None, :] * stride_bn)
-    a_mask  = (offs_am[:, None] < M) & (offs_ak[None, :] < K)
-    b_mask  = (offs_bk[:, None] < K) & (offs_bn[None, :] < N)
+    a_mask = tile_mask(offs_am, offs_ak, M, K, EVEN_M, EVEN_K)
+    b_mask = tile_mask(offs_bk, offs_bn, K, N, EVEN_K, EVEN_N)
         
     #Meta data stuff
     q_shift = ((offs_k % elements_per_sample) * W_nbits).to(tl.int32)[:, None]
@@ -413,10 +413,11 @@ def gemv_INT_splitK_kernel(
 
         if(W_group_mode > 0):
             k_m = 0 if group_size == 1 else ((k * SPLIT_K + pid_k) * stride_mul).to(tl.int32)
-            meta_mask = (offs_bn[None, :] < N) & (k_m < K // group_size)
+            meta_mask = group_mask(k_m, offs_bn, K // group_size, N,
+                                   EVEN_K or group_size == 1, EVEN_N)
 
         if(W_group_mode >= 2): #[2, 3, 4]
-            scales = load_ptr(scales_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, not (EVEN_N and EVEN_K))
+            scales = load_ptr(scales_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, meta_mask is not None)
         else:
             scales = None
 
@@ -424,7 +425,7 @@ def gemv_INT_splitK_kernel(
             if(zero_is_scalar):
                 zeros = zero_scalar
             else:
-                zeros = load_ptr(zeros_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, not (EVEN_N and EVEN_K))
+                zeros = load_ptr(zeros_ptrs + k_m * stride_meta_g, meta_mask, meta_evict_policy, meta_mask is not None)
         else:
             zeros = None
         
@@ -446,13 +447,10 @@ def gemv_INT_splitK_kernel(
             
         if channel_scale_mode == 5:
             k_m = ((k * SPLIT_K + pid_k) * BLOCK_SIZE_K) // block_quant_size
-            if EVEN_K:
-                scales_a_bq = tl.load(scales_a_base_ptrs + k_m * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
-                scales_b_bq = tl.load(scales_b_base_ptr + k_m * stride_meta_g, eviction_policy=meta_evict_policy)
-            else:
-                valid_k = k_m < tl.cdiv(K, block_quant_size)
-                scales_a_bq = tl.load(scales_a_base_ptrs + k_m * stride_meta_a_g, mask=(offs_am < M) & valid_k, other=0.0, eviction_policy=meta_evict_policy)
-                scales_b_bq = tl.load(scales_b_base_ptr + k_m * stride_meta_g, mask=valid_k, other=0.0, eviction_policy=meta_evict_policy)
+            scales_a_bq, scales_b_bq = load_block_scales(
+                scales_a_base_ptrs + k_m * stride_meta_a_g, scales_b_base_ptr + k_m * stride_meta_g,
+                offs_am, M, k_m, tl.cdiv(K, block_quant_size), meta_evict_policy, EVEN_M, EVEN_K,
+            )
             current_acc = current_acc * (scales_a_bq[:, None] * scales_b_bq)
         
         # Accumulate
@@ -464,8 +462,9 @@ def gemv_INT_splitK_kernel(
         
         #Update mask
         if not EVEN_K:
-            a_mask = (offs_am[:, None] < M) & ((offs_ak[None, :] + (k + 1) * BLOCK_SIZE_K_U) < K)
-            b_mask = (offs_bk[:, None] + (k + 1) * BLOCK_SIZE_K_U < K) & (offs_bn[None, :] < N)
+            next_k = offs_k + (k + 1) * BLOCK_SIZE_K_U
+            a_mask = tile_mask(offs_am, next_k, M, K, EVEN_M, EVEN_K)
+            b_mask = tile_mask(next_k, offs_bn, K, N, EVEN_K, EVEN_N)
 
     if(dot_prod_mode == 0):
         acc = tl.sum(acc, axis=0, keep_dims=True) 
@@ -475,17 +474,17 @@ def gemv_INT_splitK_kernel(
     ##################################################################
     #Channel-wise scaling
     if(channel_scale_mode == 1): #weight-only
-        scales_b = tl.load(scales_ptr + offs_bn, mask=offs_bn < N, other=1, eviction_policy=meta_evict_policy)
+        scales_b = load_ptr(scales_ptr + offs_bn, offs_bn < N, meta_evict_policy, not EVEN_N, other=1)
         acc      = acc.to(meta_dtype) * scales_b[None, :]
 
     if(channel_scale_mode == 2): #activation-only
-        scales_a = tl.load(scales_a_ptr + offs_am, mask=offs_am < M, other=1, eviction_policy=meta_evict_policy)
+        scales_a = load_ptr(scales_a_ptr + offs_am, offs_am < M, meta_evict_policy, not EVEN_M, other=1)
         scales_b = tl.full((BLOCK_SIZE_N,), value=1, dtype=meta_dtype)
         acc      = acc.to(meta_dtype) * (scales_a[:, None] * scales_b[None, :])
 
     if(channel_scale_mode == 3): #weight + activation
-        scales_a = tl.load(scales_a_ptr + offs_am, mask=offs_am < M, other=1, eviction_policy=meta_evict_policy)
-        scales_b = tl.load(scales_ptr + offs_bn, mask=offs_bn < N, other=1, eviction_policy=meta_evict_policy)
+        scales_a = load_ptr(scales_a_ptr + offs_am, offs_am < M, meta_evict_policy, not EVEN_M, other=1)
+        scales_b = load_ptr(scales_ptr + offs_bn, offs_bn < N, meta_evict_policy, not EVEN_N, other=1)
         acc      = acc.to(meta_dtype) * (scales_a[:, None] * scales_b[None, :])
 
     ##################################################################
@@ -495,18 +494,11 @@ def gemv_INT_splitK_kernel(
     offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     offs_cn = tl.max_contiguous(tl.multiple_of(offs_cn, BLOCK_SIZE_N), BLOCK_SIZE_N)
     c_ptrs  = c_ptr + (offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn)
-    if(SPLIT_K == 1):
-        if EVEN_M and EVEN_N:
-            tl.store(c_ptrs, acc)
-        else:
-            mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
-            tl.store(c_ptrs, acc, mask=mask)
+    mask = tile_mask(offs_cm, offs_cn, M, N, EVEN_M, EVEN_N)
+    if SPLIT_K == 1:
+        tl.store(c_ptrs, acc, mask=mask)
     else:
-        if EVEN_M and EVEN_N:
-            tl.atomic_add(c_ptrs, acc, sem=atomic_mode)
-        else:
-            mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
-            tl.atomic_add(c_ptrs, acc, mask=mask, sem=atomic_mode) 
+        tl.atomic_add(c_ptrs, acc, mask=mask, sem=atomic_mode)
 
 
 def gemv_splitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x: Tensor,

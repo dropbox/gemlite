@@ -1,4 +1,4 @@
-__version__ = "0.6.1"
+__version__ = "0.6.2"
 __author__  = 'Dr. Hicham Badri'
 __credits__ = 'Mobius Labs GmbH'
 
@@ -13,6 +13,7 @@ from .core import (
     set_autotune,
     set_kernel_caching,
     enable_tma,
+    set_transposed_dot_scaled,
     enable_warp_specialize,
     set_native_atomic_bfp16,
     set_ptx_fp4_pack,

@@ -327,6 +327,8 @@ def gemv_INT_kernel(
 
     pid   = tl.program_id(axis=0)
     pid_k = tl.program_id(axis=1) 
+    # Each program owns exactly one valid row, including its activation scales.
+    tl.static_assert(BLOCK_SIZE_M == 1)
     pid_m, pid_n = pid % M, pid // M
 
     offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M) 
@@ -355,7 +357,8 @@ def gemv_INT_kernel(
         b_ptrs  = b_ptr + (offs_bk[:, None] // elements_per_sample) * stride_bk + offs_bn[None, :] * stride_bn 
 
     a_mask = (offs_ak[None, :] < K)
-    b_mask = (offs_bk[:, None] < K) & (offs_bn[None, :] < N)
+    b_width = K // elements_per_sample if join_version else K
+    b_mask = tile_mask(offs_bk, offs_bn, b_width, N, EVEN_K, EVEN_N)
     ###################################################################
     #Load
     if(A_load_order == 0):
@@ -415,23 +418,23 @@ def gemv_INT_kernel(
     ##################################################################
     #Channel-wise scaling
     if channel_scale_mode == 1: #weight-only
-        scales_b = tl.load(scales_ptr + offs_bn, mask=offs_bn < N, other=1, eviction_policy=meta_evict_policy)
+        scales_b = load_ptr(scales_ptr + offs_bn, offs_bn < N, meta_evict_policy, not EVEN_N, other=1)
         acc      = acc.to(meta_dtype) * scales_b[None, :]
 
     if channel_scale_mode == 2: #activation-only
-        scales_a = tl.load(scales_a_ptr + offs_am, mask=offs_am < M, other=1, eviction_policy=meta_evict_policy)
+        scales_a = tl.load(scales_a_ptr + offs_am, eviction_policy=meta_evict_policy)
         acc = acc.to(meta_dtype) * scales_a[:, None]
 
     if channel_scale_mode == 3: #weight + activation
-        scales_a = tl.load(scales_a_ptr + offs_am, mask=offs_am < M, other=1, eviction_policy=meta_evict_policy)
-        scales_b = tl.load(scales_ptr + offs_bn, mask=offs_bn < N,   other=1, eviction_policy=meta_evict_policy)
+        scales_a = tl.load(scales_a_ptr + offs_am, eviction_policy=meta_evict_policy)
+        scales_b = load_ptr(scales_ptr + offs_bn, offs_bn < N, meta_evict_policy, not EVEN_N, other=1)
         acc      = acc.to(meta_dtype) * (scales_a[:, None] * scales_b[None, :])
 
     if channel_scale_mode == 5: #INT block-quant: one scale_b/scale_a per tile
         k_m_bq = (pid_k * BLOCK_SIZE_K) // block_quant_size
         n_m_bq = (pid_n * BLOCK_SIZE_N) // block_quant_size
         scales_b = tl.load(scales_ptr + k_m_bq * stride_meta_g + n_m_bq * stride_meta_n, eviction_policy=meta_evict_policy)
-        scales_a = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
+        scales_a = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq * stride_meta_a_g, eviction_policy=meta_evict_policy)
         acc      = acc.to(tl.float32) * scales_a[:, None] * scales_b
 
     ####################################################################
@@ -440,11 +443,8 @@ def gemv_INT_kernel(
     offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     offs_cn = tl.max_contiguous(tl.multiple_of(offs_cn, BLOCK_SIZE_N), BLOCK_SIZE_N)
     c_ptrs  = c_ptr + (offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn)
-    if EVEN_N:
-        tl.atomic_add(c_ptrs, acc, sem=atomic_mode)
-    else:
-        mask = (offs_cn[None, :] < N) # BLOCK_SIZE_M is always 1
-        tl.atomic_add(c_ptrs, acc, mask=mask, sem=atomic_mode)
+    mask = None if EVEN_N else offs_cn[None, :] < N
+    tl.atomic_add(c_ptrs, acc, mask=mask, sem=atomic_mode)
 
 
 @triton.autotune(
@@ -523,6 +523,8 @@ def gemv_MX_kernel(
 
     pid   = tl.program_id(axis=0)
     pid_k = tl.program_id(axis=1) 
+    # Each program owns exactly one valid row, including its activation scales.
+    tl.static_assert(BLOCK_SIZE_M == 1)
     pid_m, pid_n = pid % M, pid // M
 
     a_ptr_dtype: tl.constexpr = a_ptr.dtype.element_ty
@@ -549,8 +551,8 @@ def gemv_MX_kernel(
     
     a_ptrs = a_ptr + offs_am[:, None] * stride_am + offs_ak[None, :] * stride_ak #[1, BLOCK_SIZE_K]
     b_ptrs = b_ptr + offs_bk[:, None] * stride_bk + offs_bn[None, :] * stride_bn #[BLOCK_SIZE_K, BLOCK_SIZE_N]
-    a_mask = ((offs_am[:, None] < M) & (offs_ak[None, :] < (K // elements_per_sample_a))) 
-    b_mask = ((offs_bk[:, None] < (K // elements_per_sample)) & (offs_bn[None, :] < N))
+    a_mask = offs_ak[None, :] < (K // elements_per_sample_a)
+    b_mask = tile_mask(offs_bk, offs_bn, K // elements_per_sample, N, EVEN_K, EVEN_N)
 
     if(elements_per_sample == 2 or elements_per_sample_a == 2): #mxfp4/nvfp4 mapping
         mapping = tl.load(mapping_ptr + tl.arange(0, 16), eviction_policy='evict_last')[None, :].broadcast_to((BLOCK_SIZE_K, 16))
@@ -577,13 +579,13 @@ def gemv_MX_kernel(
     #A scales
     if(channel_scale_mode == 4):
         scales_a_ptrs = scales_a_ptr + k_m * stride_meta_a_g + offs_am[None, :] * stride_meta_a_m
-        scales_a = tl.load(scales_a_ptrs, mask=offs_am[None, :] < M, other=0.0, eviction_policy=meta_evict_policy)
+        scales_a = tl.load(scales_a_ptrs, eviction_policy=meta_evict_policy)
         if(scales_a_ptr.dtype.element_ty == tl.uint8):
             scales_a = tl.exp2(scales_a.to(tl.float32) - 127)
         scales_a = scales_a.to(acc_dtype)
 
     if(channel_scale_mode == 2):
-        scales_a = tl.load(scales_a_ptr + offs_am * stride_meta_a_m, mask=offs_am < M, other=1.0, eviction_policy=meta_evict_policy) #Scalar
+        scales_a = tl.load(scales_a_ptr + offs_am * stride_meta_a_m, eviction_policy=meta_evict_policy) #Scalar
         if(scales_a_ptr.dtype.element_ty == tl.uint8):
             scales_a = tl.exp2(scales_a.to(tl.float32) - 127)
         scales_a = scales_a.to(acc_dtype)
@@ -628,11 +630,8 @@ def gemv_MX_kernel(
     offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     offs_cn = tl.max_contiguous(tl.multiple_of(offs_cn, BLOCK_SIZE_N), BLOCK_SIZE_N)
     c_ptrs  = c_ptr + (offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn)
-    if EVEN_N:
-        tl.atomic_add(c_ptrs, acc, sem=atomic_mode)
-    else:
-        mask = (offs_cn[None, :] < N)
-        tl.atomic_add(c_ptrs, acc, mask=mask, sem=atomic_mode)
+    mask = None if EVEN_N else offs_cn[None, :] < N
+    tl.atomic_add(c_ptrs, acc, mask=mask, sem=atomic_mode)
 
 def gemv_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x: Tensor,
                                          W_nbits: int, group_size: int, unpack_mask: int, elements_per_sample: int, 

@@ -330,6 +330,8 @@ def gemv_INT_revsplitK_kernel(
     
     pid   = tl.program_id(axis=0)
     pid_k = tl.program_id(axis=1) * 2
+    # Each program owns exactly one valid row, including its activation scales.
+    tl.static_assert(BLOCK_SIZE_M == 1)
     pid_m, pid_n = pid % M, pid // M
 
     offs_m = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M) 
@@ -350,8 +352,8 @@ def gemv_INT_revsplitK_kernel(
     a_ptrs  = a_ptr + offs_am[:, None] * stride_am + offs_k[None, :] * stride_ak  
     b_ptrs  = b_ptr + ((offs_k[:, None] // elements_per_sample) * stride_bk + offs_bn[None, :] * stride_bn) 
     q_shift = ((offs_k % elements_per_sample) * W_nbits).to(tl.int32)[:, None]
-    a_mask  = (offs_am[:, None] < M) & (offs_ak[None, :] < K)
-    b_mask  = (offs_bk[:, None] < K) & (offs_bn[None, :] < N)
+    a_mask = offs_ak[None, :] < K
+    b_mask = tile_mask(offs_bk, offs_bn, K, N, EVEN_K, EVEN_N)
 
     #Stage 0: Load scales/zeros
     #-----------------------------------------------------------------------------------------------------------
@@ -402,15 +404,15 @@ def gemv_INT_revsplitK_kernel(
         n_m_bq = (pid_n * BLOCK_SIZE_N) // block_quant_size
         k_m_bq1 = (pid_k * BLOCK_SIZE_K) // block_quant_size
         scales_b1 = tl.load(scales_ptr + k_m_bq1 * stride_meta_g + n_m_bq * stride_meta_n, eviction_policy=meta_evict_policy)
-        scales_a1 = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq1 * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
+        scales_a1 = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq1 * stride_meta_a_g, eviction_policy=meta_evict_policy)
         acc = acc.to(tl.float32) * scales_a1[:, None] * scales_b1
 
     #Advance and load next chunk
     a_ptrs += BLOCK_SIZE_K * stride_ak
     b_ptrs += (BLOCK_SIZE_K // elements_per_sample) * stride_bk
     if not EVEN_K:
-        a_mask  = (offs_am[:, None] < M) & ((offs_ak[None, :] + BLOCK_SIZE_K) < K)
-        b_mask  = ((offs_bk[:, None] + BLOCK_SIZE_K) < K) & (offs_bn[None, :] < N)
+        a_mask = offs_ak[None, :] + BLOCK_SIZE_K < K
+        b_mask = tile_mask(offs_bk + BLOCK_SIZE_K, offs_bn, K, N, EVEN_K, EVEN_N)
 
     #Stage 2
     #-----------------------------------------------------------------------------------------------------------
@@ -429,13 +431,11 @@ def gemv_INT_revsplitK_kernel(
     if(dump_b_val > 0): b = b.to(tl.float32) * dump_b_val
     if channel_scale_mode == 5:
         k_m_bq2 = ((pid_k + 1) * BLOCK_SIZE_K) // block_quant_size
-        if EVEN_K:
-            scales_b2 = tl.load(scales_ptr + k_m_bq2 * stride_meta_g + n_m_bq * stride_meta_n, eviction_policy=meta_evict_policy)
-            scales_a2 = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq2 * stride_meta_a_g, mask=offs_am < M, other=0.0, eviction_policy=meta_evict_policy)
-        else:
-            valid_k2 = k_m_bq2 < tl.cdiv(K, block_quant_size)
-            scales_b2 = tl.load(scales_ptr + k_m_bq2 * stride_meta_g + n_m_bq * stride_meta_n, mask=valid_k2, other=0.0, eviction_policy=meta_evict_policy)
-            scales_a2 = tl.load(scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq2 * stride_meta_a_g, mask=(offs_am < M) & valid_k2, other=0.0, eviction_policy=meta_evict_policy)
+        scales_a2, scales_b2 = load_block_scales(
+            scales_a_ptr + offs_am * stride_meta_a_m + k_m_bq2 * stride_meta_a_g,
+            scales_ptr + k_m_bq2 * stride_meta_g + n_m_bq * stride_meta_n,
+            offs_am, M, k_m_bq2, tl.cdiv(K, block_quant_size), meta_evict_policy, True, EVEN_K,
+        )
         acc += tl.sum(a.to(acc_dtype) * b.to(acc_dtype), axis=0, keep_dims=True).to(tl.float32) * scales_a2[:, None] * scales_b2
     else:
         if(dot_prod_mode == 0):
@@ -449,16 +449,16 @@ def gemv_INT_revsplitK_kernel(
     ############################################################################################################
     #Channel-wise scaling
     if channel_scale_mode == 1: #weight-only
-        scales_b = tl.load(scales_ptr + offs_bn, mask=offs_bn < N, other=1, eviction_policy=meta_evict_policy)
+        scales_b = load_ptr(scales_ptr + offs_bn, offs_bn < N, meta_evict_policy, not EVEN_N, other=1)
         acc      = acc.to(meta_dtype) * scales_b[None, :]
 
     if channel_scale_mode == 2: #activation-only
-        scales_a = tl.load(scales_a_ptr + offs_am, mask=offs_am < M, other=1, eviction_policy=meta_evict_policy)
+        scales_a = tl.load(scales_a_ptr + offs_am, eviction_policy=meta_evict_policy)
         acc = acc.to(meta_dtype) * scales_a[:, None]
         
     if channel_scale_mode == 3: #weight + activation
-        scales_a = tl.load(scales_a_ptr + offs_am, mask=offs_am < M, other=1, eviction_policy=meta_evict_policy)
-        scales_b = tl.load(scales_ptr   + offs_bn, mask=offs_bn < N, other=1, eviction_policy=meta_evict_policy)
+        scales_a = tl.load(scales_a_ptr + offs_am, eviction_policy=meta_evict_policy)
+        scales_b = load_ptr(scales_ptr + offs_bn, offs_bn < N, meta_evict_policy, not EVEN_N, other=1)
         acc      = acc.to(meta_dtype) * (scales_a[:, None] * scales_b[None, :])
 
     ############################################################################################################
@@ -467,11 +467,8 @@ def gemv_INT_revsplitK_kernel(
     offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     offs_cn = tl.max_contiguous(tl.multiple_of(offs_cn, BLOCK_SIZE_N), BLOCK_SIZE_N)
     c_ptrs  = c_ptr + (offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn)
-    if EVEN_N:
-        tl.atomic_add(c_ptrs, acc, sem=atomic_mode)
-    else:
-        mask = (offs_cn[None, :] < N) # BLOCK_SIZE_M is always 1
-        tl.atomic_add(c_ptrs, acc, mask=mask, sem=atomic_mode)
+    mask = None if EVEN_N else offs_cn[None, :] < N
+    tl.atomic_add(c_ptrs, acc, mask=mask, sem=atomic_mode)
     
 
 def gemv_revsplitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x: Tensor,
@@ -485,17 +482,16 @@ def gemv_revsplitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor
     M, K, N = x.shape[0], x.shape[1], W_q.shape[1]
     #assert K == W_q.shape[0] * elements_per_sample, "Invalid Input Shapes"
 
-    native_atomic = (output_dtype in [DType.FP16.value, DType.FP32.value]) or gpu_supports_bfloat16_atomicadd()
-    kernel_output_dtype = (DTYPE_TO_TORCH[output_dtype] if native_atomic else torch.float32)
-
+    kernel_output_dtype = splitk_output_dtype(input_dtype, output_dtype, elements_per_sample)
     if KERNEL_CACHE.ENABLE and M == 1:
-        if (M, N) not in KERNEL_CACHE.CACHE:
-            KERNEL_CACHE.CACHE[(M, N)] = {
+        key = (M, N, W_q.device, kernel_output_dtype)
+        if key not in KERNEL_CACHE.CACHE:
+            KERNEL_CACHE.CACHE[key] = {
                 "data": torch.empty((KERNEL_CACHE.CACHE_SIZE, M, N), device=W_q.device, dtype=kernel_output_dtype),
                 "ptr": 0,
             }
 
-        entry = KERNEL_CACHE.CACHE[(M, N)]
+        entry = KERNEL_CACHE.CACHE[key]
         # CUDA graph capture: reset ptr once per entry so batch-zero gets captured
         capturing = torch.cuda.is_current_stream_capturing()
         if capturing and not entry.get("_capture_reset", False):
@@ -556,10 +552,7 @@ def gemv_revsplitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor
         dump_b_val         = 0.001 if(W_group_mode in [0, 1] and acc_dtype == tl.float16 and W_nbits == 8) else 0, #Warning: Only use with INT8
     )
 
-    if(not native_atomic):
-        output = output.to(DTYPE_TO_TORCH[output_dtype])
-
-    return output
+    return output.to(DTYPE_TO_TORCH[output_dtype])
 
 
 class gemv_revsplitK:

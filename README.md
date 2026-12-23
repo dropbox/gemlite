@@ -174,6 +174,35 @@ from gemlite.helper import *
 patch_model(model, device=device, processor=A8W8_INT8_dynamic())
 ```
 
+### Fused activation quantization
+
+The per-token and per-block FP8 and INT8 quantizers and the MXFP8, MXFP4 and
+NVFP4 quantizers accept a compile-time `pre_activation` selector. The default
+`"none"` quantizes the input directly. `"silu"` applies SiLU elementwise.
+`"silu_and_mul"` expects `[gate, up]` concatenated along the last dimension
+and quantizes `silu(gate) * up` without storing the intermediate. Gated modes
+compute the product in FP32 and round once to the input dtype before quantization.
+
+```python
+from gemlite.quant_utils import scale_activations_nvfp4
+
+# gate_up has shape [M, 2 * K]. NVFP4 packs two values per byte.
+packed, scales, multiplier = scale_activations_nvfp4(
+    gate_up, meta_scale=calibrated_multiplier, pre_activation="silu_and_mul"
+)
+```
+
+For FP8 and INT8, the output preserves the leading dimensions and the activated
+width. Per-block quantization requires the width after activation to be divisible
+by the block size (128 by default).
+
+Each row's final partial group is zero-padded to 16 values for NVFP4 or 32
+for MXFP4 and MXFP8. For gated input, each half is masked independently.
+The dynamic MX/NV `from_linear` helpers pad weights at conversion time and
+keep the original input width. Prepacked weights must already be aligned.
+Omit `meta_scale` to compute the NVFP4 multiplier from the activated values. These are low-level quantization functions. The caller chooses whether
+to fuse the activation.
+
 ### Config Caching
 
 Triton autotuning can be time-consuming. To accelerate this process, we provide tools to automatically cache and load the optimal autotuning configurations for all kernels:

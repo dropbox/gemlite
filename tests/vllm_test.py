@@ -13,7 +13,7 @@ pytest.importorskip("vllm")
 
 from compressed_tensors.quantization import QuantizationArgs
 from gemlite.vllm import backend
-from gemlite.vllm.schemes import GemliteCTWNA16Int, GemliteNvFp4LinearMethod, _fp8_channel_scales, _mxfp4_scales
+from gemlite.vllm.schemes import GemliteCTWNA16Int, GemliteNvFp4LinearMethod, _fp8_channel_scales, _mx_scales
 from vllm.config import VllmConfig, set_current_vllm_config
 from vllm.model_executor.layers.linear import LinearBase, UnquantizedLinearMethod
 from vllm.model_executor.layers.quantization import modelopt
@@ -151,6 +151,64 @@ def test_compressed_tensor_fp8_activation_mode(monkeypatch, routing_layer, toggl
     assert type(scheme).__name__ == expected
 
 
+@pytest.mark.skipif(backend.GemliteCTW8A8Mxfp8 is None, reason="vLLM lacks the MXFP8 loader")
+@pytest.mark.parametrize("toggle,dynamic,expected", [
+    ("A8W8_MXFP_DYNAMIC", True, "GemliteCTW8A8Mxfp8"),
+    ("A8W8_FP8_DYNAMIC", True, "CompressedTensorsW8A8Mxfp8"),
+    ("A8W8_MXFP_DYNAMIC", False, "CompressedTensorsW8A8Mxfp8"),
+])
+def test_compressed_tensor_mxfp8_routing(monkeypatch, routing_layer, toggle, dynamic, expected):
+    monkeypatch.setattr(backend, "_ENABLED", {toggle})
+    args = dict(num_bits=8, type="float", strategy="group", symmetric=True,
+                group_size=32, scale_dtype=torch.uint8)
+    weights = QuantizationArgs(**args)
+    inputs = QuantizationArgs(**args, dynamic=dynamic)
+    config = backend._build_overrides()["compressed-tensors"].from_config({
+        "format": "mixed-precision", "ignore": [],
+        "config_groups": {"group_0": {"targets": ["Linear"],
+            "weights": weights.model_dump(mode="json"),
+            "input_activations": inputs.model_dump(mode="json")}},
+    })
+    scheme = config._get_scheme_from_parts(weights, inputs, format="mixed-precision", layer_name="proj")
+    assert type(scheme).__name__ == expected
+
+
+@pytest.mark.skipif(backend.GemliteCTW8A8Mxfp8 is None, reason="vLLM lacks the MXFP8 loader")
+def test_mxfp8_rejects_incomplete_scale_groups():
+    layer = torch.nn.Module()
+    layer.register_buffer("weight", torch.empty(16, 64, dtype=torch.float8_e4m3fn))
+    layer.register_buffer("weight_scale", torch.empty(16, 1, dtype=torch.uint8))
+    with pytest.raises(ValueError, match="Invalid MXFP8"):
+        backend.GemliteCTW8A8Mxfp8().process_weights_after_loading(layer)
+
+
+@pytest.mark.skipif(
+    backend.GemliteCTW8A8Mxfp8 is None or not torch.cuda.is_available()
+    or torch.version.hip or torch.cuda.get_device_capability() < (10, 0),
+    reason="Requires vLLM MXFP8 and NVIDIA Blackwell or newer",
+)
+def test_mxfp8_packed_weights(monkeypatch, tmp_path):
+    from gemlite.vllm import common
+
+    monkeypatch.setattr(common, "CACHE_FILE", str(tmp_path / "cache.json"))
+    layer = torch.nn.Module()
+    layer.params_dtype = torch.bfloat16
+    weights = torch.ones((256, 256), device="cuda").to(torch.float8_e4m3fn)
+    # One E8M0 scale for each group of 32 input columns.
+    scales = torch.arange(123, 131, device="cuda", dtype=torch.uint8).expand(256, 8).contiguous()
+    layer.register_buffer("weight", weights)
+    layer.register_buffer("weight_scale", scales)
+    scheme = backend.GemliteCTW8A8Mxfp8()
+    scheme.process_weights_after_loading(layer)
+    assert layer.weight is None and layer.weight_scale is None
+    assert layer.requires_unquantized_input
+    expected = scales.view(torch.float8_e8m0fnu).float().sum(1) * 32
+    for m in (1, 64):
+        x = torch.ones((m, 256), device="cuda", dtype=layer.params_dtype)
+        actual = scheme.apply_weights(layer, x)
+        torch.testing.assert_close(actual.float(), expected.expand(m, -1))
+
+
 @pytest.mark.parametrize("scales,widths,expected", [
     ([2.0], [4], [2.0, 2.0, 2.0, 2.0]),
     ([1.0, 2.0, 3.0, 4.0], [4], [1.0, 2.0, 3.0, 4.0]),
@@ -176,18 +234,128 @@ def test_fp8_scales_reject_unmatched_shards():
 
 
 @pytest.mark.parametrize("typed", [False, True])
-def test_mxfp4_scale_bytes_preserve_physical_scale(typed):
+def test_mx_scale_bytes_preserve_physical_scale(typed):
     encoded = torch.tensor([118, 127, 130], dtype=torch.uint8)
     scale = encoded.view(torch.float8_e8m0fnu) if typed else encoded
     layer = torch.nn.Module()
     layer.register_buffer("weight_scale", scale)
-    decoded = _mxfp4_scales(layer)
+    decoded = _mx_scales(layer)
     assert decoded.dtype == torch.float8_e8m0fnu
     torch.testing.assert_close(decoded.float(), torch.tensor([2 ** -9, 1.0, 8.0]))
 
 
-def test_mxfp4_rejects_nvfp4_scale_format():
+def test_mx_rejects_nvfp4_scale_format():
     layer = torch.nn.Module()
     layer.register_buffer("weight_scale", torch.tensor([1.0]).to(torch.float8_e4m3fn))
-    with pytest.raises(ValueError, match="Unsupported MXFP4"):
-        _mxfp4_scales(layer)
+    with pytest.raises(ValueError, match="Unsupported MX"):
+        _mx_scales(layer)
+
+
+@pytest.mark.parametrize("enable,fuse,expected", [
+    (None, None, False),
+    ("0", "1", False),
+    ("1", None, True),
+    ("1", "0", False),
+    ("1", "1", True),
+])
+def test_activation_quantization_flag(monkeypatch, enable, fuse, expected):
+    from vllm.model_executor.model_loader import utils
+
+    # Exercise the real enable path without changing vLLM's global registries.
+    monkeypatch.setattr(backend, "_APPLIED", False)
+    monkeypatch.setattr(backend, "_ENABLED", set())
+    monkeypatch.setattr(backend, "_PATCHED", True)
+    monkeypatch.setattr(backend, "_OVERRIDES", {})
+    monkeypatch.setattr(backend, "_build_overrides", lambda: {})
+    monkeypatch.setattr(backend, "_register_v2_methods", lambda: None)
+    monkeypatch.setattr(backend, "load_cache", lambda: None)
+
+    def original(model):
+        return model
+
+    monkeypatch.setattr(utils, "finalize_model_weights", original)
+    monkeypatch.delenv("VLLM_GEMLITE_ENABLE_LIST", raising=False)
+    monkeypatch.delenv("VLLM_GEMLITE_ONTHEFLY_QUANT", raising=False)
+    for key, value in (("VLLM_GEMLITE_ENABLE", enable), ("VLLM_GEMLITE_FUSE_ACT_QUANT", fuse)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    backend.patch_vllm()
+    backend.patch_vllm()
+    assert bool(backend._ENABLED) == (enable == "1")
+    assert (utils.finalize_model_weights is not original) == expected
+
+    # Explicit enablement also works after an initially disabled plugin registered.
+    backend.enable_gemlite(["A8W8_MXFP_DYNAMIC"])
+    installed = utils.finalize_model_weights
+    assert (installed is not original) == (fuse != "0")
+    backend.enable_gemlite(["A8W8_FP8_DYNAMIC"])
+    assert utils.finalize_model_weights is installed
+
+
+def _empty_module(cls):
+    # Avoid initializing a tensor-parallel process group in plugin routing tests.
+    module = object.__new__(cls)
+    torch.nn.Module.__init__(module)
+    return module
+
+
+@pytest.mark.parametrize("name,approximate,mode", [
+    ("SiluAndMul", None, "silu_and_mul"),
+    ("GeluAndMul", "none", "gelu_and_mul"),
+    ("GeluAndMul", "tanh", "gelu_tanh_and_mul"),
+    ("GELU", None, "gelu"),
+    ("GELUTanh", None, "gelu_tanh"),
+    ("ReLUSquaredActivation", None, "relu2"),
+])
+def test_fuse_activation_quantization(name, approximate, mode):
+    from vllm.model_executor.layers import activation
+    from vllm.model_executor.layers.linear import RowParallelLinear
+    from gemlite.core import DType, GemLiteLinearTriton
+    from gemlite.vllm.fusion import fuse_activation_quantization
+
+    class Gemma3MLP(torch.nn.Module):
+        __module__ = "vllm.model_executor.models.gemma3"
+
+    class NemotronHMLP(torch.nn.Module):
+        __module__ = "vllm.models.nemotron_h.common.model"
+
+    gated = mode.endswith("_and_mul")
+    mlp = Gemma3MLP() if gated else NemotronHMLP()
+    act = _empty_module(getattr(activation, name))
+    if approximate:
+        act.approximate = approximate
+    mlp.act_fn = act
+    up = torch.nn.Identity()
+    up.output_size_per_partition = 256 if gated else 128
+    setattr(mlp, "gate_up_proj" if gated else "up_proj", up)
+    down = mlp.down_proj = _empty_module(RowParallelLinear)
+    down.input_is_parallel = True
+    assert not fuse_activation_quantization(mlp)
+    assert mlp.act_fn is act
+
+    gl = down.gemlite_linear = _empty_module(GemLiteLinearTriton)
+    gl.in_features = 128
+    gl.scaled_activations = True
+    gl.input_dtype = DType.MXFP8
+    gl.channel_scale_mode = 3
+    assert not fuse_activation_quantization(mlp)
+    gl.channel_scale_mode = 4
+    up.output_size_per_partition += 1
+    assert not fuse_activation_quantization(mlp)
+    assert mlp.act_fn is act
+    up.output_size_per_partition -= 1
+    for dtype, scale_mode in (
+        (DType.NVFP4, 4), (DType.MXFP4, 4), (DType.MXFP8, 4), (DType.MXFP8, 2),
+        (DType.FP8, 3), (DType.FP8, 5), (DType.INT8, 3), (DType.INT8, 5),
+    ):
+        gl.input_dtype = dtype
+        gl.channel_scale_mode = scale_mode
+        assert fuse_activation_quantization(mlp) == {(mode, dtype.name): 1}
+        assert isinstance(mlp.act_fn, torch.nn.Identity)
+        assert gl.pre_activation == mode
+    # A reload may change the scheme. Restore the real activation in that case.
+    gl.scaled_activations = False
+    assert not fuse_activation_quantization(mlp)
+    assert mlp.act_fn is act and gl.pre_activation == "none"
