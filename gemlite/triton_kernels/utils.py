@@ -250,12 +250,21 @@ def gemm_m_bucket(m, input_dtype):
     return bucket
 
 
-def mx_config_key(key, a_dtype, use_5d_scales):
+@triton.jit
+def mx_dot_scaled(a, scales_a, a_dtype: tl.constexpr, b, scales_b, b_dtype: tl.constexpr,
+                  acc, transposed: tl.constexpr):
+    if transposed:
+        return tl.dot_scaled(b.T, scales_b, b_dtype, a.T, scales_a, a_dtype, acc.T).T
+    return tl.dot_scaled(a, scales_a, a_dtype, b, scales_b, b_dtype, acc)
+
+
+def mx_config_key(key, a_dtype, use_5d_scales, transposed_dot_scaled):
     # A16W4 and A4W4 NVFP4 share a weight type ID. Their A tiles have
     # different footprints, so do not reuse packed activation configs.
     if key[5] == DType.NVFP4.value * 100 + 4 and a_dtype in ("torch.bfloat16", "torch.float16"):
-        return (*key, a_dtype, use_5d_scales)
-    return key
+        key = (*key, a_dtype, use_5d_scales)
+    # Existing saved configurations were tuned for the regular operand order.
+    return (*key, 'transposed') if transposed_dot_scaled else key
 
 
 def mx_block_sizes(nargs, bn, bk, warps, use_5d_scales, setting, *, split_k):

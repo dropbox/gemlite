@@ -29,7 +29,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
     if(MATMUL_TYPE in GEMLITE_TRITON_CONFIG_CACHE):
         key = (nargs['M_CLOSEST'], n, k, g, e, t)
         if load_scales_as_block:
-            key = mx_config_key(key, kwargs['input_dtype'], kwargs['use_5d_scales'])
+            key = mx_config_key(key, kwargs['input_dtype'], kwargs['use_5d_scales'], kwargs['transposed_dot_scaled'])
         signature = str(key)
         cached = GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE].get(signature)
         # The disk cache omits scale layout. Widening a cached 2D tile for
@@ -508,7 +508,7 @@ def gemm_INT_kernel(
 
 @triton.autotune(
     configs = get_autotune_config(),
-    key = KEYS + ['input_dtype', 'use_5d_scales'],
+    key = KEYS + ['input_dtype', 'use_5d_scales', 'transposed_dot_scaled'],
     prune_configs_by = {'early_config_prune': lambda _c, _n, **_kw: list(kernel_config_pruner(_c, _n, **_kw))},
     use_cuda_graph = AUTOTUNE.USE_CUDA_GRAPH,
 )
@@ -565,6 +565,7 @@ def gemm_MX_kernel(
     use_tma: tl.constexpr = True,
     use_5d_scales: tl.constexpr = False,
     warp_specialize: tl.constexpr = False,
+    transposed_dot_scaled: tl.constexpr = True,
 ):
 
 
@@ -708,7 +709,7 @@ def gemm_MX_kernel(
             scales_a = scales_a_1s
         ####################################################################################
         
-        acc = tl.dot_scaled(a, scales_a, a_dtype, b, scales_b, b_dtype, acc)
+        acc = mx_dot_scaled(a, scales_a, a_dtype, b, scales_b, b_dtype, acc, transposed_dot_scaled)
 
         if not use_tma:
             a_ptrs += BLOCK_SIZE_K_A * stride_ak
@@ -754,7 +755,7 @@ def gemm_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x
     
     
     global PRINTED
-    from ..core import GEMLITE_USE_TMA
+    from ..core import GEMLITE_TRANSPOSED_DOT_SCALED
     M, K, N = x.shape[0], W_q.shape[0] * elements_per_sample, W_q.shape[1] # W
     M_CLOSEST = gemm_m_bucket(M, input_dtype)
     
@@ -802,6 +803,7 @@ def gemm_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x
         use_5d_scales       = use_5d_scales,
         meta_scale_norm_ptr = meta_scale,
         warp_specialize     = config.WARP_SPECIALIZE,
+        **({'transposed_dot_scaled': GEMLITE_TRANSPOSED_DOT_SCALED} if load_scales_as_block else {}),
     )
     
     return output

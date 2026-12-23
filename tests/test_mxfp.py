@@ -161,6 +161,26 @@ class TestGemliteMXFP(unittest.TestCase):
 		self.assertTrue(gemlite_linear.scaled_activations)
 		self.eval(gemlite_linear, tol = 1e-3)
 
+	def test_transposed_dot_scaled(self):
+		from unittest.mock import patch
+		from gemlite import core
+
+		self.addCleanup(gemlite.set_transposed_dot_scaled, core.GEMLITE_TRANSPOSED_DOT_SCALED)
+		layer = A4W4_NVFP_dynamic(device=device, dtype=compute_dtype).from_linear(linear_layer, del_orig=False)
+		for path, batch in (("GEMM", 128), ("GEMM_SPLITK", 3)):
+			kernel = core.GEMLITE_TRITON_MAPPING[path].kernel[1]
+			x = input_data[batch]
+			ref = linear_layer(x)
+			with self.subTest(path=path), patch.object(kernel, "cache", {}):
+				for enabled in (True, False, True):
+					gemlite.set_transposed_dot_scaled(enabled)
+					y = layer.forward_manual(x, matmul_type=path)
+					self.assertLess((y - ref).abs().mean().item(), 2e-3)
+
+				index = kernel.keys.index("transposed_dot_scaled")
+				self.assertEqual({key[index] for key in kernel.cache}, {True, False})
+				self.assertEqual(len(core.cache_kernel_config(kernel, 6)), 2)
+
 	def test_A4W4_NVFP_dynamic(self):
 		gemlite_linear = A4W4_NVFP_dynamic(device=device, dtype=compute_dtype).from_linear(linear_layer, del_orig=False)
 		self.assertTrue(gemlite_linear.W_q.numel() * gemlite_linear.W_q.itemsize == (in_features * out_features // 2))

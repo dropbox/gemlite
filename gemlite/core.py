@@ -69,6 +69,7 @@ GEMLITE_TRITON_CONFIG_CACHE  = {} #Global config cache for all the kernels
 _GROUP_SIZE_WARNED           = False
 GEMLITE_USE_TMA              = False # Set to False for faster MXFP8 on sm_120
 GEMLITE_ENABLE_PTX_FP4_PACK  = False # Set to True for hardware e2m1x2 FP4 packing (requires CUDA 13.0+ ptxas)
+GEMLITE_TRANSPOSED_DOT_SCALED = True
 GEMLITE_FAST_NVFP4           = False
 GEMLITE_NVFP4_META_SCALES    = []  # Pre-allocated per-GPU meta_scale tensors
 
@@ -94,7 +95,8 @@ def cache_kernel_config(kernel, num_keys):
             key = tuple(key)
             if 'use_5d_scales' in kernel.keys:
                 key = utils.mx_config_key(key, k[kernel.keys.index('input_dtype')],
-                                         k[kernel.keys.index('use_5d_scales')])
+                                         k[kernel.keys.index('use_5d_scales')],
+                                         k[kernel.keys.index('transposed_dot_scaled')])
             k_config[str(key)] = kernel_cache[k].all_kwargs()
     return k_config
 
@@ -116,6 +118,11 @@ def set_acc_dtype(dtype):
 def enable_tma(enabled: bool = True):
     global GEMLITE_USE_TMA
     GEMLITE_USE_TMA = enabled
+
+def set_transposed_dot_scaled(enabled: bool = True):
+    """Compute MX GEMM and split-K as (B.T @ A.T).T. Set before CUDA graph capture."""
+    global GEMLITE_TRANSPOSED_DOT_SCALED
+    GEMLITE_TRANSPOSED_DOT_SCALED = enabled
 
 #Enable/disable Triton warp specialization.
 def enable_warp_specialize(enabled: bool = True):
