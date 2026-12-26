@@ -13,20 +13,10 @@ from .utils import *
 KEYS          = ['M', 'N', 'K', 'group_size', 'elements_per_sample', 'type_id', 'channel_scale_mode']
 MATMUL_TYPE   = "GEMV"
 
-#Init MXFP workspace for dequant
-fp4_mapping = []
-for g_id in range(torch.cuda.device_count()):
-    fp4_mapping.append(
-        torch.tensor(
-            [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
-            dtype=torch.float32,
-            device="cuda:" + str(g_id),
-        )
-    )
-
 def kernel_config_pruner(configs, nargs, **kwargs):
     global KEYS
-    from ..core import GEMLITE_TRITON_CONFIG_CACHE
+    from ..core import _triton_config
+    cache = _triton_config(nargs["a_ptr"].device)
     
     m = nargs['M']
     n = nargs['N']
@@ -39,10 +29,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
 
     #Check cache
     channel_scale_mode = kwargs.get('channel_scale_mode', 0)
-    if(MATMUL_TYPE in GEMLITE_TRITON_CONFIG_CACHE):
+    if(MATMUL_TYPE in cache):
         signature = str(tuple([get_closest_m(m), n, k, g, e, t]))
-        if(signature in GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE]):
-            config     = copy.deepcopy(GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE][signature])
+        if(signature in cache[MATMUL_TYPE]):
+            config     = copy.deepcopy(cache[MATMUL_TYPE][signature])
             num_stages = config.pop('num_stages')
             num_warps  = config.pop('num_warps')
             num_ctas   = config.pop('num_ctas', 1)
@@ -644,7 +634,7 @@ def gemv_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x
     M, K, N = x.shape[0], W_q.shape[0] * elements_per_sample, W_q.shape[1]
     #assert K == W_q.shape[0] * elements_per_sample, "Invalid Input Shapes"
 
-    native_atomic = (output_dtype in [DType.FP16.value, DType.FP32.value]) or gpu_supports_bfloat16_atomicadd()
+    native_atomic = (output_dtype in [DType.FP16.value, DType.FP32.value]) or gpu_supports_bfloat16_atomicadd(W_q.device)
     kernel_output_dtype = (DTYPE_TO_TORCH[output_dtype] if native_atomic else torch.float32)
 
     if KERNEL_CACHE.ENABLE and M == 1:
@@ -676,7 +666,7 @@ def gemv_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x
 
     grid = lambda meta: (triton.cdiv(M, meta['BLOCK_SIZE_M']) * triton.cdiv(N, meta['BLOCK_SIZE_N']), triton.cdiv(K, meta['BLOCK_SIZE_K']))
 
-    device_index = W_q.device.index
+    from ..quant_utils import _fp4_tables
 
     if(scales_x is not None):
         stride_meta_a_m, stride_meta_a_g = scales_x.stride(0), scales_x.stride(1)
@@ -702,7 +692,7 @@ def gemv_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, scales_x
     gemv_kernel[grid](
         x, W_q, output,
         scales, zeros, scales_x,
-        fp4_mapping[device_index],
+        _fp4_tables(W_q.device)[0],
         M, N, K,
         ###########################################
         W_nbits, group_size, unpack_mask, elements_per_sample, type_id, use_prehook,

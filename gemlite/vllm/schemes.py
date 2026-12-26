@@ -6,6 +6,7 @@ wrappers for NVFP4/MXFP4/MXFP8."""
 from __future__ import annotations
 
 import logging
+import os
 
 import torch
 
@@ -79,11 +80,6 @@ def _scalar_max_fp32(t):
     return (t.max() if t.ndim else t).to(torch.float32)
 
 
-def _recip_max(t):
-    """1 / max(t) in fp32 — the ModelOpt meta_scale convention."""
-    return 1.0 / _scalar_max_fp32(t)
-
-
 def _fp8_channel_scales(layer, weight):
     """Expand serialized tensor/shard scales to the rows GemLite consumes."""
     scales = layer.weight_scale.data.view(-1, 1)
@@ -122,12 +118,40 @@ def _resolve_group_size(cfg, K: int) -> int:
     return K if not gs or gs == -1 else gs
 
 
+def _ptx_input_policy(gl):
+    """Select input quantization and GEMM order independently at load time."""
+    if not getattr(gl, "_ptx_meta", ()):
+        return False, False
+    from vllm import config
+    from gemlite.ptx.packing import BY_ID, FP8_BLOCK, FP8_CHANNEL, MXFP8, NVFP4
+
+    current = getattr(config, "get_current_vllm_config_or_none", None)
+    spec = getattr(current(), "speculative_config", None) if current else None
+    dflash = getattr(spec, "method", None) == "dflash"
+    rule = BY_ID[gl._ptx_meta[0]].rule
+    ordered = dflash and rule in (FP8_BLOCK, FP8_CHANNEL, MXFP8, NVFP4)
+    setting = os.getenv("VLLM_GEMLITE_USE_VLLM_QUANT", "auto")
+    if setting == "auto":
+        use_vllm = ordered and (rule is not NVFP4 or gl.input_meta_scale is not None)
+    else:
+        use_vllm = setting == "1"
+    return use_vllm, ordered
+
+
 def _attach(layer, gl, cleanup):
     """Set gemlite_linear, drop the stock tensors, empty cache, save autotune."""
     layer.gemlite_linear = gl
-    layer.requires_unquantized_input = True
-    if hasattr(layer, "_input_quant_key"):
-        layer._input_quant_key = None
+    use_vllm, gl._ptx_ordered = _ptx_input_policy(gl)
+    if use_vllm:
+        from .input_quant import InputQuant
+        layer.gemlite_input_quant = InputQuant(gl)
+        layer.requires_unquantized_input = bool(layer.gemlite_input_quant.padding)
+        layer._input_quant_key = layer.gemlite_input_quant.key
+        layer._input_scale_layout = None
+    else:
+        layer.requires_unquantized_input = True
+        if hasattr(layer, "_input_quant_key"):
+            layer._input_quant_key = None
     clear_layer_attrs(layer, cleanup)
     torch.cuda.empty_cache()
     save_cache()
@@ -233,7 +257,7 @@ class GemliteNvFp4LinearMethod(StockWrappedGemliteMethod):
 
     def process_weights_after_loading(self, layer) -> None:
         w = layer.weight.data
-        meta_scale = _recip_max(layer.weight_scale_2.data)
+        weight_scale = _scalar_max_fp32(layer.weight_scale_2.data)
 
         input_scale = None
         _is = getattr(layer, "input_scale", None)
@@ -244,8 +268,11 @@ class GemliteNvFp4LinearMethod(StockWrappedGemliteMethod):
             device=w.device, dtype=_pick_dtype(layer),
         ).from_weights(
             weight=w, scales=layer.weight_scale.data,
-            meta_scale=meta_scale, input_scale=input_scale, packed=True,
+            meta_scale=1.0 / weight_scale, packed=True,
         )
+        if input_scale is not None:
+            gl._set_nvfp4_input_scale(1.0 / input_scale, checkpoint_alpha=weight_scale * input_scale)
+            gl._frozen_calibration = True
         _attach(layer, gl, _NVFP4_CLEANUP)
 
 
@@ -469,6 +496,8 @@ class GemliteCTW8A8Fp8(GemliteCTApplyMixin, CompressedTensorsW8A8Fp8):
         ).from_weights(
             weight, bias=None, scales=scales,
         )
+        # Drop the loader's unused FP8 kernel so vLLM reports the active scheme.
+        self.fp8_linear = None
         _attach(layer, gl, ("weight", "weight_scale", "input_scale"))
 
 
@@ -572,6 +601,7 @@ class GemliteCTW4A4Fp4(GemliteCTApplyMixin, CompressedTensorsW4A4Fp4):
             packed=True,
         )
         gl._set_nvfp4_input_scale(_scalar_max_fp32(layer.input_global_scale))
+        gl._frozen_calibration = True
         # Drop the loader's unused kernel so vLLM reports the active scheme.
         self.kernel = None
         _attach(layer, gl, ("weight_packed", "weight_scale",

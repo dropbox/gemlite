@@ -15,7 +15,8 @@ MATMUL_TYPE   = "GEMV_SPLITK"
 
 def kernel_config_pruner(configs, nargs, **kwargs):
     global KEYS
-    from ..core import GEMLITE_TRITON_CONFIG_CACHE
+    from ..core import _triton_config
+    cache = _triton_config(nargs["a_ptr"].device)
     
     m = nargs['M']
     n = nargs['N']
@@ -26,10 +27,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
 
     #Check cache
     channel_scale_mode = kwargs.get('channel_scale_mode', 0)
-    if(MATMUL_TYPE in GEMLITE_TRITON_CONFIG_CACHE):
+    if(MATMUL_TYPE in cache):
         signature = str(tuple([get_closest_m(m), n, k, g, e, t]))
-        if(signature in GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE]):
-            config     = copy.deepcopy(GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE][signature])
+        if(signature in cache[MATMUL_TYPE]):
+            config     = copy.deepcopy(cache[MATMUL_TYPE][signature])
             num_stages = config.pop('num_stages')
             num_warps  = config.pop('num_warps')
             num_ctas   = config.pop('num_ctas', 1)

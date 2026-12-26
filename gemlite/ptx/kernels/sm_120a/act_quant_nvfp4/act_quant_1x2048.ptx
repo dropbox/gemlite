@@ -67,8 +67,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -437,8 +438,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 mov.b32 %r1, %mult;
@@ -661,8 +663,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -966,8 +969,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -1293,8 +1297,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -1876,8 +1881,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -2022,8 +2028,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -3409,8 +3416,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -3555,8 +3563,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -4645,8 +4654,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -4791,8 +4801,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -5183,8 +5194,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -5330,8 +5342,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -6023,8 +6036,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -6699,8 +6713,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -7022,8 +7037,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -8522,8 +8538,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -8668,8 +8685,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -9871,8 +9889,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -10017,8 +10036,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -10387,8 +10407,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 mov.b32 %r1, %mult;
@@ -10611,8 +10632,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -10916,8 +10938,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -11243,8 +11266,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -11826,8 +11850,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -11972,8 +11997,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -13359,8 +13385,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -13505,8 +13532,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -14595,8 +14623,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -14741,8 +14770,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -15133,8 +15163,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -15280,8 +15311,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -15973,8 +16005,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -16649,8 +16682,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -16972,8 +17006,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -18472,8 +18507,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;
@@ -18618,8 +18654,9 @@ setp.ne.u64 %valid, %weight, 0;
 and.pred %valid, %lead, %valid;
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 @%lead st.global.f32 [%meta], %factor;
 $scaled:
 $row:
@@ -19821,8 +19858,9 @@ setp.ne.u64 %valid, %weight, 0;
 
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 st.global.f32 [%meta], %factor;
 $reduced:
 bar.sync 0;

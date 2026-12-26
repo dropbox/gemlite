@@ -14,6 +14,9 @@ extern "C" {
 // For MXFP8, A is [M,K] E4M3, a_scales
 // is [K/32, round_up(M,128)] in lane order and alpha must be null.
 // W64 inputs use the layout returned by glptx_pack_weights.
+// Channel and block FP8 use row-major E4M3 A[M,K], B[N,K] and null alpha.
+// Channel uses FP32 scales [M,1] and [N,1], K divisible by 32.
+// Block uses FP32 scales [M,K/128] and [K/128,ceil(N/128)], K divisible by 128.
 // Dense NVFP4 -> BF16. All addresses are 16-byte aligned device pointers.
 // A [M,K/2] and B [N,K/2] store consecutive E2M1 pairs, low nibble first.
 // A scales [M,K/16] and B scales [K/16,N] store E4M3. All four are row-major.
@@ -52,6 +55,9 @@ GLPTX_API int glptx_open_operation(const char* path, const char* operation, glpt
 // Null mode reads GEMLITE_PTX_AUTOTUNE once at open (fast by default).
 // Run uncached GEMMs before graph capture. Pass "none" for manifest routing.
 GLPTX_API int glptx_open_tuned(const char* path, const char* operation, const char* mode, glptx_dispatch** out);
+// Use the manifest's ordered K reductions for both saved winners and live tuning.
+GLPTX_API int glptx_open_ordered(const char* path, const char* operation, const char* mode,
+                                 int retune, glptx_dispatch** out);
 // Offline dispatch. Ignore saved choices and M buckets for dense and activation
 // measurements, without changing inference handles or writing any files.
 GLPTX_API int glptx_open_for_tuning(const char* path, const char* operation, const char* mode, glptx_dispatch** out);
@@ -113,8 +119,26 @@ GLPTX_API CUresult glptx_quantize(const glptx_quant* quant, int m, int stride, i
                                   CUdeviceptr x, CUdeviceptr out, CUdeviceptr scales, CUdeviceptr meta,
                                   CUdeviceptr scratch, CUstream stream);
 
+// RMSNorm activation bundles only. BF16 X[M,K], gamma[K], optional BF16 residual
+// and updated sum [M,K]. Pass updated=residual for in-place addition. All
+// other buffers are disjoint. Output and scale layouts match the dense GEMM.
+// Only calibrated NVFP4 requires input_scale (an FP32 device multiplier).
+// unit_offset=1 applies (1 + gamma) in FP32.
+GLPTX_API CUresult glptx_rmsnorm_quantize(const glptx_quant* q, int m, int k, int unit_offset, float epsilon,
+                                CUdeviceptr x, CUdeviceptr gamma, CUdeviceptr out, CUdeviceptr scales,
+                                CUdeviceptr input_scale, CUdeviceptr residual, CUdeviceptr updated, CUstream stream);
+// Packed equivalent of glptx_rmsnorm_quantize for FFI callers.
+typedef struct {
+    const glptx_quant* quant;
+    int m, k, unit_offset;
+    float epsilon;
+    CUdeviceptr x, gamma, out, scales, input_scale, residual, updated;
+    CUstream stream;
+} glptx_rmsnorm_args;
+GLPTX_API CUresult glptx_rmsnorm_submit(const void* packet, size_t size);
+
 // Optional dynamic-only path. With a non-null FP32 weight multiplier,
-// meta receives the final GEMM alpha, 1/(weight * activation multiplier).
+// meta receives the final GEMM alpha, (1/weight) * (1/activation multiplier).
 GLPTX_API int glptx_can_fuse_alpha(const glptx_dispatch* dispatch);
 GLPTX_API CUresult glptx_quantize_for_gemm(const glptx_quant* q, int m, int stride, int k, int mode,
                                           CUdeviceptr x, CUdeviceptr out, CUdeviceptr scales,
@@ -132,7 +156,9 @@ GLPTX_API int glptx_load(const char* path, int m, int n, int k, glptx_plan** pla
 GLPTX_API int glptx_load_packer(const char* path, int n, int k, glptx_plan** plan);
 GLPTX_API const char* glptx_layout(const glptx_plan* plan);
 GLPTX_API const char* glptx_error(void);
-// Empty until the first real GEMM for an untuned shape. No input or output
+// A null plan returns NULL from string and format queries and zero from
+// numeric queries. A null bound launch returns CUDA_ERROR_INVALID_VALUE.
+// The ID is empty until the first real GEMM for an untuned shape. No input or output
 // pointers are retained by a plan after measuring the candidates.
 GLPTX_API const char* glptx_id(const glptx_plan* plan);
 // M used for lookup only. All operands and launch geometry use the requested M.
@@ -150,8 +176,44 @@ GLPTX_API void glptx_release(glptx_plan* plan);
 GLPTX_API int glptx_requires_pack(const glptx_plan* plan);
 GLPTX_API CUresult glptx_pack_weights(const glptx_plan* plan, CUdeviceptr b, CUdeviceptr sb, CUdeviceptr w64,
                            CUdeviceptr scales, CUstream stream);
+// Quantize contiguous FP16/BF16 X[M,stride] and multiply by prepared weights.
+// Use a dense plan and its matching quantizer on their original CUDA context.
+// Mode is 0..15 as above. For dynamic NVFP4 pass only the weight multiplier.
+// For calibrated NVFP4 pass input_scale and the final GEMM alpha instead.
+// For local scales pass zero for all three. Out is BF16[M,N]. Scratch must
+// be 16-byte aligned, disjoint and live through execution. Query again after
+// warmup for the winning kernel's size. Use glptx_gemm_workspace for packed A.
+GLPTX_API size_t glptx_dense_scratch_bytes(const glptx_plan* plan);
+GLPTX_API CUresult glptx_dense_forward(const glptx_plan* plan, const glptx_quant* quant,
+        int stride, int mode, CUdeviceptr x, CUdeviceptr b, CUdeviceptr sb, CUdeviceptr weight,
+        CUdeviceptr input_scale, CUdeviceptr alpha, CUdeviceptr out,
+        CUdeviceptr scratch, size_t bytes, CUstream stream);
+
+// Equivalent single-packet entry point. The packet is copied on submission.
+typedef struct {
+    const glptx_plan* plan;
+    const glptx_quant* quant;
+    int stride, mode;
+    CUdeviceptr x, b, sb, weight, input_scale, alpha, out, scratch;
+    size_t bytes;
+    CUstream stream;
+} glptx_dense_args;
+GLPTX_API CUresult glptx_dense_submit(const void* packet, size_t size);
+
+// Single-packet glptx_gemm_workspace for already quantized activations.
+typedef struct {
+    const glptx_plan* plan;
+    glptx_buffers buffers;
+    CUdeviceptr scratch;
+    size_t bytes;
+    CUstream stream;
+} glptx_gemm_args;
+
+GLPTX_API CUresult glptx_gemm_submit(const void* packet, size_t size);
+
 // Both binding APIs require a winner. If glptx_id is empty, run
-// glptx_gemm_prepared once with real buffers outside CUDA graph capture.
+// glptx_gemm_workspace once with real buffers outside CUDA graph capture.
+// Use these workspace-free forms only when glptx_workspace_bytes returns zero.
 GLPTX_API int glptx_bind_prepared(const glptx_plan* plan, const glptx_buffers* buffers, glptx_call** call);
 GLPTX_API CUresult glptx_gemm_prepared(const glptx_plan* plan, const glptx_buffers* buffers, CUstream stream);
 

@@ -26,9 +26,9 @@ void cuda(CUresult status) {
 }
 
 struct Allocation {
-    CUdeviceptr ptr;
-    explicit Allocation(size_t bytes) { cuda(cuMemAlloc(&ptr, bytes)); }
-    ~Allocation() { cuMemFree(ptr); }
+    CUdeviceptr ptr = 0;
+    explicit Allocation(size_t bytes) { if (bytes) cuda(cuMemAlloc(&ptr, bytes)); }
+    ~Allocation() { if (ptr) cuMemFree(ptr); }
     Allocation(const Allocation&) = delete;
 };
 
@@ -59,6 +59,9 @@ void run(const char* path, int m, int n, int k) {
     const bool pack = glptx_requires_pack(plan);
     Allocation staging(pack ? b_bytes + sw_bytes : 16);
     Allocation alphas(layers * 256);
+    // All layers share one stream, so partials are dead before the next GEMM.
+    const size_t capacity = glptx_workspace_bytes(plan);
+    Allocation scratch(capacity);
     std::vector<uint64_t> data(bytes / 8);
     auto* raw = reinterpret_cast<unsigned char*>(data.data());
     std::mt19937_64 rng(1);
@@ -102,9 +105,9 @@ void run(const char* path, int m, int n, int k) {
         }
         buffers[i] = bufs;
         if (i == 0 && !*glptx_id(plan))
-            cuda(glptx_gemm_prepared(plan, &bufs, stream));
+            cuda(glptx_gemm_workspace(plan, &bufs, scratch.ptr, capacity, stream));
         if (glptx_bind_weights(plan, bufs.b, bufs.b_scales, &weights[i]) ||
-            glptx_bind_prepared(plan, &bufs, &calls[i]))
+            glptx_bind_workspace(plan, &bufs, scratch.ptr, capacity, &calls[i]))
             throw std::runtime_error(glptx_error());
     }
     cuda(cuCtxSynchronize());
@@ -135,9 +138,9 @@ void run(const char* path, int m, int n, int k) {
     cuda(cuStreamEndCapture(stream, &graph));
     size_t nodes = 0;
     cuda(cuGraphGetNodes(graph, nullptr, &nodes));
-    if (nodes != layers)
+    if (nodes != layers * (glptx_workspace_bytes(plan) ? 2u : 1u))
         throw std::runtime_error("Unexpected CUDA graph size");
-    std::array<CUgraphNode, layers> captured;
+    std::vector<CUgraphNode> captured(nodes);
     cuda(cuGraphGetNodes(graph, captured.data(), &nodes));
     for (auto node : captured) {
         CUgraphNodeType type;
@@ -216,11 +219,12 @@ void run(const char* path, int m, int n, int k) {
                 submit();
             } else if (path == 1) {
                 for (auto& b : buffers)
-                    cuda(glptx_gemm_prepared(plan, &b, stream));
+                    cuda(glptx_gemm_workspace(plan, &b, scratch.ptr, capacity, stream));
             } else {
                 for (int i = 0; i < layers; ++i) {
                     auto& b = buffers[i];
-                    cuda(glptx_launch_weights(weights[i], b.a, b.a_scales, b.alpha, b.c, stream));
+                    cuda(glptx_launch_weights_workspace(weights[i], b.a, b.a_scales, b.alpha, b.c,
+                                                        scratch.ptr, capacity, stream));
                 }
             }
             auto elapsed = std::chrono::steady_clock::now() - t;

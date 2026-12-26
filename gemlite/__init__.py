@@ -30,6 +30,3 @@ from . import helper
 load_config  = GemLiteLinear.load_config
 cache_config = GemLiteLinear.cache_config
 reset_config = GemLiteLinear.reset_config
-
-# Auto-detect hardware FP4 packing support
-auto_detect_ptx_fp4_pack()

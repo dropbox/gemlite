@@ -1,20 +1,27 @@
-# NVFP4 activation quantization on SM120
+# NVFP4 activation quantization · SM120a
 
-[manifest.json](manifest.json) selects one module for each FP16 or BF16 activation shape.
-All three derive from the same GemLite Triton exports. They pack E2M1 pairs and write an E4M3 scale per 16 values.
+## Operation
 
-| Module | Implementation |
-|---|---|
-| [act_quant_1x1024.ptx](act_quant_1x1024.ptx) | Original export tile. Adapts the pack launch between 64 and 256 threads and reduces maxima per block. Default when tuning is off. |
-| [act_quant_1x512.ptx](act_quant_1x512.ptx) | Uses 64-thread blocks for pack and reduction. Small fused decode holds two fragments per lane. |
-| [act_quant_1x2048.ptx](act_quant_1x2048.ptx) | Uses 256-thread blocks, streaming vector loads and one maximum update per warp. |
+Pack two E2M1 values per byte for [A4W4 NVFP4](../a4w4_dense_nvfp4/README.md). For each 16-value group `g` of the transformed input `X`, store one E4M3 scale. `amax` = maximum absolute value.
 
-Each module has 56 entry points covering input type, fused activation, contiguous and padded rows, and single-block decode.
-The exact key is `M x input_stride x K x mode x dynamic x fused_alpha x aligned16`.
-See [runtime timing](../../../README.md#autotuning) and [export instructions](../../../README.md#reproduce-nvfp4-activation-ptx).
+`s[g] = E4M3(min(448, a × amax(g) / 6))` → `Q[g] = E2M1(X[g] / max(s[g] / a, 1e-6))`
 
-The Glimmer 1.5 30B and 3B assistant profiles cover plain BF16 widths 1,536, 4,096, 6,144, 6,656, 8,960, 19,968 and 33,280. Fused SiLU-and-multiply takes width 39,936 and produces K=19,968. Each of the 11 M buckets covers static scaling, dynamic scaling and dynamic scaling with fused GEMM alpha.
+Use the calibrated multiplier `a` or compute `a = 2688 / max(amax(X), 1e-6)` dynamically.
 
-Gemma 4 also uses fused GELU-and-multiply with the tanh approximation. Padded projections keep the original input stride and the padded K in the key.
+## Constraints
 
-The selection process uses four `fast` and four `max` runs on separate RTX PRO 6000 GPUs. Disagreements are settled with 16-layer CUDA graphs on all eight cards. For batches that fit in L2, the score averages the medians from cold and pre-read runs.
+- BF16 or FP16. SiLU, GELU and tanh-GELU support gating. Squared ReLU runs ungated.
+- The quantizer accepts `K % 16 = 0`. NVFP4 matmul uses `K % 256 = 0` after zero-padding. Gated input stores gate then up in each row.
+- Single-block dynamic quantization needs unpadded, 16-byte aligned input. Limit `M × K ≤ 32768` for plain or SiLU-mul, `8192` otherwise.
+
+## PTX files
+
+| PTX (M×K tile) | Implementation | Extra constraints |
+|---|---|---|
+| [act_quant_1x512.ptx](act_quant_1x512.ptx) | 64-thread pack and reduction, two vectors per lane for small decode | — |
+| [act_quant_1x1024.ptx](act_quant_1x1024.ptx) | 64 or 256 pack threads, block-wide maximum reduction | — |
+| [act_quant_1x2048.ptx](act_quant_1x2048.ptx) | 256-thread pack, streaming loads, one maximum update per warp | — |
+
+## M bucketing
+
+Exact `M×input_stride×K×mode×dynamic×fused_alpha×aligned16` matches in this device’s `autotuned_shapes` take priority. [manifest.json](manifest.json) defines `buckets` for reuse (`9 → 16`, capped at `2048`). Round M up for selection only. If no compatible choice exists, tune or use the default when tuning is disabled. `split_at_l2` also splits buckets at the L2 capacity boundary.

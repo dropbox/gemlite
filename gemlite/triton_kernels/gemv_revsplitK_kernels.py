@@ -15,7 +15,8 @@ MATMUL_TYPE   = "GEMV_REVSPLITK"
 
 def kernel_config_pruner(configs, nargs, **kwargs):
     global KEYS
-    from ..core import GEMLITE_TRITON_CONFIG_CACHE
+    from ..core import _triton_config
+    cache = _triton_config(nargs["a_ptr"].device)
 
     m = nargs['M']
     n = nargs['N']
@@ -29,10 +30,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
 
     #Check cache
     channel_scale_mode = kwargs.get('channel_scale_mode', 0)
-    if(MATMUL_TYPE in GEMLITE_TRITON_CONFIG_CACHE):
+    if(MATMUL_TYPE in cache):
         signature = str(tuple([get_closest_m(m), n, k, g, e, t]))
-        if(signature in GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE]):
-            config     = copy.deepcopy(GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE][signature])
+        if(signature in cache[MATMUL_TYPE]):
+            config     = copy.deepcopy(cache[MATMUL_TYPE][signature])
             num_stages = config.pop('num_stages')
             num_warps  = config.pop('num_warps')
             num_ctas   = config.pop('num_ctas', 1)
@@ -482,7 +483,7 @@ def gemv_revsplitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor
     M, K, N = x.shape[0], x.shape[1], W_q.shape[1]
     #assert K == W_q.shape[0] * elements_per_sample, "Invalid Input Shapes"
 
-    kernel_output_dtype = splitk_output_dtype(input_dtype, output_dtype, elements_per_sample)
+    kernel_output_dtype = splitk_output_dtype(input_dtype, output_dtype, elements_per_sample, W_q.device)
     if KERNEL_CACHE.ENABLE and M == 1:
         key = (M, N, W_q.device, kernel_output_dtype)
         if key not in KERNEL_CACHE.CACHE:

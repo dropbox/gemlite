@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <exception>
 #include <map>
 #include <numeric>
 #include <random>
@@ -90,6 +91,7 @@ struct Graph {
 };
 
 struct Options {
+    mutable std::mutex allocator_mutex;
     std::atomic<Mode> policy;
     glptx_alloc_fn alloc = nullptr;
     glptx_free_fn release = nullptr;
@@ -110,9 +112,14 @@ struct Temporary {
 
     bool allocate(size_t bytes, CUstream st, const Options& opts) {
         stream = st;
-        release = opts.release;
-        if (opts.alloc) {
-            ptr = opts.alloc(bytes, st, opts.device);
+        glptx_alloc_fn alloc;
+        {
+            std::lock_guard<std::mutex> guard(opts.allocator_mutex);
+            alloc = opts.alloc;
+            release = opts.release;
+        }
+        if (alloc) {
+            ptr = alloc(bytes, st, opts.device);
         } else {
             const auto rc = cuMemAllocAsync(&ptr, bytes, st);
             if (rc == CUDA_ERROR_OUT_OF_MEMORY) return false;
@@ -123,8 +130,15 @@ struct Temporary {
     }
     ~Temporary() {
         if (!ptr) return;
-        if (release) release(ptr);
-        else cuMemFreeAsync(ptr, stream);
+        if (release) {
+            // The normal path already completed its last timing round.
+            // An external allocator may immediately recycle the address,
+            // including on the default (null) stream.
+            if (std::uncaught_exceptions()) cuStreamSynchronize(stream);
+            release(ptr);
+        } else {
+            cuMemFreeAsync(ptr, stream);
+        }
     }
 };
 
@@ -148,39 +162,65 @@ struct Layer {
 };
 
 // A cache-sized memset leaves dirty lines that can be written back during
-// the next sample. Issue only loads after initializing the scratch once.
+// the next sample. Read the scratch without modifying it.
 // Derived from GemLite's vectorized load_ptr (two 16-byte loads per lane).
-// Volatile retains the reads without a destination or a per-device build.
+// Reduce the reads to a guarded checksum per thread. The module's sink is private
+// to tuning and never aliases a caller buffer or the eviction allocation.
 struct CacheReader {
     CUcontext ctx{};
     CUmodule module{};
     CUfunction function{};
 
+    unsigned blocks;
     CacheReader() {
+        CUdevice device;
+        int sms;
+        check(cuCtxGetDevice(&device));
+        check(cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device));
+        blocks = 4u * sms;
         static constexpr char source[] = R"ptx(
 .version 7.0
 .target sm_75
 .address_size 64
+.global .align 4 .b32 sink;
 .visible .entry touch(.param .u64 data, .param .u32 bytes)
 .reqntid 128
 {
-    .reg .pred %p<2>;
-    .reg .b32 %r<7>;
-    .reg .b64 %rd<2>;
-    ld.param.u64 %rd0, [data];
-    ld.param.u32 %r0, [bytes];
-    mov.u32 %r1, %ctaid.x;
-    shl.b32 %r1, %r1, 12;
-    mov.u32 %r2, %tid.x;
-    shl.b32 %r2, %r2, 4;
-    or.b32 %r1, %r1, %r2;
-    add.u32 %r2, %r1, 2048;
-    cvt.u64.u32 %rd1, %r1;
-    add.s64 %rd1, %rd0, %rd1;
-    setp.lt.u32 %p0, %r1, %r0;
-    setp.lt.u32 %p1, %r2, %r0;
-    @%p0 ld.volatile.global.v4.b32 {%r3,%r4,%r5,%r6}, [%rd1];
-    @%p1 ld.volatile.global.v4.b32 {%r3,%r4,%r5,%r6}, [%rd1+2048];
+    .reg .pred %done, %second, %keep;
+    .reg .b32 %index, %step, %bytes, %thread, %next, %sum, %v<4>;
+    .reg .b64 %base, %addr;
+    ld.param.u64 %base, [data];
+    ld.param.u32 %bytes, [bytes];
+    mov.u32 %thread, %tid.x;
+    mov.u32 %index, %ctaid.x;
+    mov.u32 %step, %nctaid.x;
+    shl.b32 %step, %step, 12;
+    shl.b32 %index, %index, 12;
+    mad.lo.u32 %index, %thread, 16, %index;
+    mov.b32 %sum, 0;
+loop:
+    setp.ge.u32 %done, %index, %bytes;
+    @%done bra finish;
+    cvt.u64.u32 %addr, %index;
+    add.u64 %addr, %base, %addr;
+    ld.global.cg.v4.b32 {%v0,%v1,%v2,%v3}, [%addr];
+    xor.b32 %v0, %v0, %v1;
+    xor.b32 %v2, %v2, %v3;
+    xor.b32 %sum, %sum, %v0;
+    xor.b32 %sum, %sum, %v2;
+    add.u32 %next, %index, 2048;
+    setp.lt.u32 %second, %next, %bytes;
+    @%second ld.global.cg.v4.b32 {%v0,%v1,%v2,%v3}, [%addr+2048];
+    @%second xor.b32 %v0, %v0, %v1;
+    @%second xor.b32 %v2, %v2, %v3;
+    @%second xor.b32 %sum, %sum, %v0;
+    @%second xor.b32 %sum, %sum, %v2;
+    add.u32 %index, %index, %step;
+    bra loop;
+finish:
+    // Make every load observable while avoiding sink traffic for zero-filled scratch.
+    setp.eq.u32 %keep, %sum, 0xffffffff;
+    @%keep red.global.xor.b32 [sink], %sum;
     ret;
 }
 )ptx";
@@ -205,7 +245,7 @@ struct CacheReader {
         bytes &= ~15u;
         if (!bytes) return;
         void* args[] = {&ptr, &bytes};
-        check(cuLaunchKernel(function, 1 + (bytes - 1) / 4096, 1, 1, 128, 1, 1, 0, stream, args, nullptr));
+        check(cuLaunchKernel(function, std::min(blocks, 1 + (bytes - 1) / 4096), 1, 1, 128, 1, 1, 0, stream, args, nullptr));
     }
 };
 
@@ -359,7 +399,10 @@ struct Tuner {
         };
         auto clear = [&] {
             if (!cache_bytes) return;
-            reader->read(storage[0].ptr + used, cache_bytes - used, stream);
+            if (used < cache_bytes) {
+                for (int pass = 0; pass < 2; ++pass)
+                    reader->read(storage[0].ptr + used, cache_bytes - used, stream);
+            }
             if constexpr (!std::is_same_v<Prepare, std::nullptr_t>) prepare(*reader, stream);
         };
         auto capture = [&](Graph& graph, size_t i) {
@@ -368,11 +411,11 @@ struct Tuner {
             });
             check(cuGraphUpload(graph.exec, stream));
         };
-        if (!max_mode && estimate < 50.f) {
+        if (!max_mode && capacity >= 2) {
             // A short batch amortizes the event/launch floor on tiny kernels.
             constexpr float window_us = 128.f;
-            extend(64);
-            if (inputs.size() < capacity) {
+            extend(estimate < 50.f ? 64 : 4);
+            if (estimate < 50.f && inputs.size() < capacity) {
                 Graph batch;
                 capture(batch, pilot_index);
                 clear();
@@ -381,10 +424,10 @@ struct Tuner {
             }
         }
         const size_t layers = inputs.size();
-        // Include one warm pass when the operation can consume recently
-        // produced data. Both passes share the same buffers and event pair.
+        // For recently produced activations time a cold pass and two warm
+        // passes together. Never replay a short set of dense weights hot.
         const size_t footprint = used + layout.bytes + in.other_bytes;
-        const unsigned replays = in.measure_reuse && footprint < cache_bytes ? 2 : 1;
+        const unsigned replays = in.measure_reuse && footprint < cache_bytes ? 3 : 1;
         std::vector<Graph> graphs(count);
         for (size_t i = 0; i < count; ++i) capture(graphs[i], i);
         std::vector<size_t> order(count);
@@ -435,11 +478,9 @@ struct Tuner {
             run(16);
         } else {
             const float fastest = medians[order.front()];
-            while (order.size() > 1) {
-                const float ratio = order.size() > 4 ? 1.03f : 1.10f;
-                if (medians[order.back()] <= fastest * ratio) break;
+            const float cutoff = fastest * (in.measure_reuse ? 1.10f : 1.08f);
+            while (order.size() > 1 && medians[order.back()] > cutoff)
                 order.pop_back();
-            }
             if (order.size() > 1) run(8);
         }
         device.last_measure = Clock::now();

@@ -1,0 +1,141 @@
+// gemlite_ptx {"id":"gemv_1x4x128_v2","operation":"dense_fp8_block_bf16","target":"sm_120a","layout":"gemlite_fp8_block","constraints":{"fixed_nk":null,"m_tail":false,"n_tail":false,"mnk_multiple":[1,4,128],"index_bits":32,"pointer_alignment":16},"entry":"gemm_MX_kernel","kernel_type":"dense","launch":{"abi":"dense_fp8_block_v1","grid":"ceil(M/BM)*ceil(N/BN)","threads":256,"shared_bytes":32,"params":[["a","ptr"],["b","ptr"],["c","ptr"],["sa","ptr"],["sb","ptr"],["m","i32"],["n","i32"],["k","i32"]],"tensor_maps":[]},"accumulation":"fp32","constexpr":{"BLOCK_SIZE_M":1,"BLOCK_SIZE_N":4,"BLOCK_SIZE_K":128,"group_size":128,"W_nbits":8,"elements_per_sample":1,"meta_dtype":"fp32","acc_dtype":"fp32","output_dtype":"bf16","use_tma":false},"body_sha256":"f0f0703830178d0256ab0535b7b5395e41432dd41c0d1b4a1c163725b2802ccc","origin":"gemlite.triton_kernels.gemv_INT_splitK_kernel","schema":1}
+.version 9.0
+.target sm_120a
+.address_size 64
+.extern .shared .align 16 .b8 global_smem[];
+.visible .entry gemm_MX_kernel(
+.param .u64 arg_a,
+.param .u64 arg_b,
+.param .u64 arg_c,
+.param .u64 arg_sa,
+.param .u64 arg_sb,
+.param .u32 arg_m,
+.param .u32 arg_n,
+.param .u32 arg_k
+)
+.reqntid 256
+{
+.reg .pred %p<4>;
+.reg .b16 %rs<8>;
+.reg .b32 %r<81>;
+.reg .b64 %rd<17>;
+ld.param.b32 %r8, [arg_n];
+ld.param.b64 %rd5, [arg_c];
+mov.u32 %r10, %ctaid.x;
+ld.param.b32 %r11, [arg_m];
+div.s32 %r12, %r10, %r11;
+mul.lo.s32 %r13, %r12, %r11;
+sub.s32 %r2, %r10, %r13;
+ld.param.b32 %r14, [arg_k];
+add.s32 %r15, %r14, 127;
+shl.b32 %r3, %r12, 2;
+mov.u32 %r4, %tid.x;
+and.b32 %r5, %r4, 192;
+ld.param.u32 %r9, [arg_n];
+add.u32 %r9, %r9, 127;
+shr.u32 %r9, %r9, 7;
+ld.param.b64 %rd4, [arg_b];
+ld.param.b64 %rd3, [arg_a];
+mov.u32 %r1, 0;
+ld.param.b64 %rd6, [arg_sb];
+ld.param.b64 %rd7, [arg_sa];
+shr.u32 %r77, %r15, 7;
+ld.param.u32 %r19, [arg_k];
+shr.u32 %r19, %r19, 7;
+mul.lo.s32 %r20, %r2, %r19;
+mad.wide.s32 %rd1, %r20, 4, %rd7;
+bfe.s32 %r21, %r12, 29, 1;
+shr.u32 %r22, %r21, 25;
+add.s32 %r23, %r3, %r22;
+shr.s32 %r24, %r23, 7;
+mad.wide.s32 %rd2, %r24, 4, %rd6;
+shr.u32 %r25, %r5, 6;
+or.b32 %r26, %r3, %r25;
+shl.b32 %r27, %r4, 1;
+and.b32 %r28, %r27, 126;
+shl.b32 %r76, %r1, 7;
+or.b32 %r29, %r28, %r76;
+mad.lo.s32 %r30, %r26, %r14, %r29;
+cvt.s64.s32 %rd8, %r30;
+add.s64 %rd16, %rd4, %rd8;
+mad.lo.s32 %r31, %r2, %r14, %r29;
+cvt.s64.s32 %rd9, %r31;
+add.s64 %rd15, %rd3, %rd9;
+mov.b32 %r78, 0f00000000;
+mov.b32 %r79, %r78;
+// Walk FP32 scales directly. A advances by one float and B by ceil(N/128).
+.reg .b64 xst, xbw, xaw;
+shl.b32 %r9, %r9, 2;
+cvt.u64.u32 xst,%r9;
+mov.u64 xbw,%rd2;
+mov.u64 xaw,%rd1;
+createpolicy.fractional.L2::evict_last.b64 %rd10, 1.0;
+createpolicy.fractional.L2::evict_first.b64 %rd11, 1.0;
+$L__BB0_2:
+ld.global.b32 { %r34 }, [xaw];
+ld.global.b32 { %r35 }, [xbw];
+ld.global.L1::evict_last.L2::cache_hint.b16 { %rs1 }, [%rd15], %rd10;
+ld.global.L1::evict_first.L2::cache_hint.b16 { %rs2 }, [%rd16], %rd11;
+cvt.rn.f16x2.e4m3x2 %r32, %rs1;
+mov.b32 {%rs3, %rs4}, %r32;
+cvt.f32.f16 %r36, %rs3;
+cvt.f32.f16 %r37, %rs4;
+cvt.rn.f16x2.e4m3x2 %r33, %rs2;
+mov.b32 {%rs5, %rs6}, %r33;
+cvt.f32.f16 %r38, %rs5;
+cvt.f32.f16 %r39, %rs6;
+mul.f32 %r40, %r36, %r38;
+mul.f32 %r41, %r37, %r39;
+mul.f32 %r44, %r34, %r35;
+fma.rn.f32 %r78, %r40, %r44, %r78;
+fma.rn.f32 %r79, %r41, %r44, %r79;
+add.s64 %rd15, %rd15, 128;
+add.u64 xaw,xaw,4;
+add.u64 xbw,xbw,xst;
+add.s64 %rd16, %rd16, 128;
+add.s32 %r77, %r77, -1;
+setp.ne.b32 %p2, %r77, 0;
+@%p2 bra $L__BB0_2;
+add.f32 %r80, %r78, %r79;
+and.b32 %r45, %r4, 3;
+shfl.sync.bfly.b32 %r46, %r80, 16, 31, -1;
+add.f32 %r47, %r80, %r46;
+shfl.sync.bfly.b32 %r48, %r47, 8, 31, -1;
+add.f32 %r49, %r47, %r48;
+shfl.sync.bfly.b32 %r50, %r49, 4, 31, -1;
+add.f32 %r51, %r49, %r50;
+shfl.sync.bfly.b32 %r52, %r51, 2, 31, -1;
+add.f32 %r53, %r51, %r52;
+shfl.sync.bfly.b32 %r54, %r53, 1, 31, -1;
+add.f32 %r55, %r53, %r54;
+shr.u32 %r56, %r4, 3;
+and.b32 %r57, %r56, 28;
+mov.b32 %r58, global_smem;
+add.s32 %r59, %r58, %r57;
+st.shared.b32 [%r59], %r55;
+bar.sync 0;
+shr.u32 %r60, %r5, 3;
+shl.b32 %r61, %r4, 2;
+and.b32 %r62, %r61, 4;
+add.s32 %r63, %r58, %r62;
+add.s32 %r64, %r63, %r60;
+ld.shared.b32 %r65, [%r64];
+shfl.sync.bfly.b32 %r66, %r65, 1, 31, -1;
+add.f32 %r67, %r65, %r66;
+bar.sync 0;
+shr.u32 %r68, %r5, 4;
+add.s32 %r69, %r58, %r68;
+st.shared.b32 [%r69], %r67;
+bar.sync 0;
+shl.b32 %r70, %r45, 2;
+add.s32 %r71, %r58, %r70;
+ld.shared.b32 %r72, [%r71];
+mad.lo.s32 %r73, %r2, %r8, %r45;
+add.s32 %r74, %r73, %r3;
+mad.wide.s32 %rd14, %r74, 2, %rd5;
+cvt.rn.bf16.f32 %rs7, %r72;
+and.b32 %r75, %r4, 252;
+setp.eq.b32 %p3, %r75, 0;
+@%p3 st.global.b16 [%rd14], { %rs7 };
+ret;
+}

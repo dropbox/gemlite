@@ -5,7 +5,7 @@
 // streams and tuned plans still belong to the dispatch's CUDA context.
 struct DeviceInfo {
     std::string name, target;
-    int sms, l2_bytes;
+    int sms, l2_bytes, warp_size, max_grid_y, cluster_launch, max_shared, max_threads;
 
     explicit DeviceInfo(CUdevice device) {
         char buffer[256]{};
@@ -16,6 +16,13 @@ struct DeviceInfo {
         check(cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, device), "minor");
         target = "sm_" + std::to_string(major) + std::to_string(minor) + "a";
         check(cuDeviceGetAttribute(&sms, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, device), "SM count");
+        check(cuDeviceGetAttribute(&warp_size, CU_DEVICE_ATTRIBUTE_WARP_SIZE, device), "warp size");
+        check(cuDeviceGetAttribute(&max_threads, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK, device),
+              "threads per block");
+        check(cuDeviceGetAttribute(&max_grid_y, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Y, device), "grid Y limit");
+        check(cuDeviceGetAttribute(&max_shared, CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN, device),
+              "shared memory per block");
+        check(cuDeviceGetAttribute(&cluster_launch, CU_DEVICE_ATTRIBUTE_CLUSTER_LAUNCH, device), "cluster support");
         if (cuDeviceGetAttribute(&l2_bytes, CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, device) != CUDA_SUCCESS ||
                 l2_bytes <= 0)
             l2_bytes = 256 * 1024 * 1024;
@@ -27,6 +34,20 @@ const DeviceInfo& device_info(CUdevice device) {
     static std::map<CUdevice, DeviceInfo> devices;
     std::lock_guard<std::mutex> lock(mutex);
     return devices.try_emplace(device, device).first->second;
+}
+
+// Called once per loaded entry point. The JIT knows the function's register
+// footprint and static shared memory. Let the driver validate the dynamic part.
+void configure_launch(CUfunction fn, unsigned threads, unsigned shared) {
+    CUdevice device;
+    check(cuCtxGetDevice(&device), "cuCtxGetDevice");
+    int limit;
+    check(cuFuncGetAttribute(&limit, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, fn), "max threads");
+    require(threads && threads <= unsigned(limit) && threads % device_info(device).warp_size == 0,
+            "Invalid warp count or block exceeds function thread limit");
+    if (shared)
+        check(cuFuncSetAttribute(fn, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(shared)),
+              "Invalid dynamic shared memory request");
 }
 
 bool matches_device(const json& names, const std::string& device) {

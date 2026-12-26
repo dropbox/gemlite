@@ -97,6 +97,8 @@ _VLLM_ENV_DEFAULTS = {
     "GEMLITE_PTX_MANIFEST": "",
     "VLLM_GEMLITE_ENABLE": "0",
     "VLLM_GEMLITE_FUSE_ACT_QUANT": "1",
+    "VLLM_GEMLITE_USE_VLLM_QUANT": "auto",
+    "VLLM_GEMLITE_FUSE_RMSNORM_QUANT": "0",
     "VLLM_GEMLITE_ENABLE_LIST": "",
     "VLLM_GEMLITE_ONTHEFLY_QUANT": "",
     "VLLM_GEMLITE_SKIP_MODULES": "lm_head,visual,vision",
@@ -525,7 +527,8 @@ def _build_overrides() -> dict[str, type]:
 
 
 def _maybe_install_activation_fusion():
-    if os.getenv("VLLM_GEMLITE_FUSE_ACT_QUANT", _VLLM_ENV_DEFAULTS["VLLM_GEMLITE_FUSE_ACT_QUANT"]) == "1":
+    if (os.getenv("VLLM_GEMLITE_FUSE_ACT_QUANT", "1") == "1"
+            or os.getenv("VLLM_GEMLITE_FUSE_RMSNORM_QUANT") == "1"):
         from .fusion import install_activation_fusion
         install_activation_fusion()
 
@@ -598,6 +601,8 @@ def enable_gemlite(names: Optional[Iterable[str]] = None) -> None:
 # Env vars:
 #   VLLM_GEMLITE_ENABLE         -- "0"/"1" (default "0"). Pre-quantized path.
 #   VLLM_GEMLITE_FUSE_ACT_QUANT -- "0"/"1" (default "1"). Eligible GemLite layers only.
+#   VLLM_GEMLITE_USE_VLLM_QUANT -- use vLLM quantization and ordered PTX GEMMs (default for DFlash).
+#   VLLM_GEMLITE_FUSE_RMSNORM_QUANT -- "1" for eligible PTX decoder norms.
 #   VLLM_GEMLITE_ENABLE_LIST    -- comma-separated subset of SUPPORTED names.
 #   VLLM_GEMLITE_ONTHEFLY_QUANT -- preset name; on-the-fly quantization.
 #   VLLM_GEMLITE_SKIP_MODULES   -- comma-separated skip list overrides.

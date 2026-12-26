@@ -14,8 +14,10 @@ constexpr const char* legacy_abi = R"([
 struct TiledScalars {
     CUdeviceptr b, sb, alpha;
     int m, n, k;
+    unsigned workers;
+    CUdeviceptr scratch;
 };
-static_assert(offsetof(TiledScalars, k) == 32);
+static_assert(offsetof(TiledScalars, workers) == 36 && offsetof(TiledScalars, scratch) == 40);
 
 struct LegacyScalars {
     CUdeviceptr a, b, c, sb, zero, sa;
@@ -38,19 +40,16 @@ Contract validate(const json& h, const glptx_format& f) {
                 cfg.at("stride_meta_a_g") == 1 && cfg.at("stride_meta_n") == 1 &&
                 cfg.at("group_size") == f.group_size && !cfg.at("use_5d_scales").get<bool>(),
             "Unexpected NVFP4 data or scale layout");
-    const char* grid = tail ? "ceil(M/BM)*(N/BN)" : "(M/BM)*(N/BN)";
-    require(launch.at("grid") == grid && launch.at("threads").is_number_integer() &&
-                launch.at("threads") > 0 && launch.at("threads") <= INT32_MAX &&
-                launch.at("threads").get<int>() % 32 == 0 &&
-                launch.at("shared_bytes").is_number_integer() && launch.at("shared_bytes") >= 0 &&
-                launch.at("shared_bytes") <= INT32_MAX &&
-                cfg.at("BLOCK_SIZE_M") == tile[0] && cfg.at("BLOCK_SIZE_N") == tile[1] &&
+    const bool stream = launch.value("scheduler", "") == "stream_k";
+    const char* grid = stream ? "stream_k" : tail ? "ceil(M/BM)*(N/BN)" : "(M/BM)*(N/BN)";
+    require(launch.at("grid") == grid && cfg.at("BLOCK_SIZE_M") == tile[0] && cfg.at("BLOCK_SIZE_N") == tile[1] &&
                 cfg.at("BLOCK_SIZE_K") == tile[2] && cfg.at("EVEN_M") == !tail &&
                 cfg.at("EVEN_N") && cfg.at("EVEN_K"), "Invalid PTX launch metadata");
     const bool packed = h.at("layout") == "gemlite_nvfp4_w64_lane4";
-    if (launch.value("persistent", false))
-        require(launch.contains("abi") && launch.at("scheduler") == "grid_stride",
-                "Unexpected persistent PTX scheduler");
+    const bool grid_stride = launch.value("scheduler", "") == "grid_stride";
+    require(launch.value("persistent", false) == (stream || grid_stride) &&
+            (!stream || (launch.contains("abi") && cfg.at("use_tma"))),
+            "Unexpected persistent PTX scheduler");
     if (!launch.contains("abi")) {
         // Read-only compatibility for Triton baseline exports and v0 bundles.
         static const json base = json::parse(legacy_abi);
@@ -59,7 +58,7 @@ Contract validate(const json& h, const glptx_format& f) {
         require(launch.at("params") == expect && cfg.at("use_tma") == packed, "Invalid legacy ABI");
         bool uses = packed && tile[0] >= 32 && launch.at("threads") >= 128;
         Contract c{packed ? Abi::LegacyW64 : Abi::Legacy, uses ? 5 : 0, tile[0], tile[0], tile[1]/f.group_size};
-        c.legacy_bytes = sizeof(LegacyScalars);
+        c.scalar_bytes = sizeof(LegacyScalars);
         return c;
     }
 
@@ -76,6 +75,10 @@ Contract validate(const json& h, const glptx_format& f) {
     ptr("sb");
     if (f.has_alpha) ptr("alpha");
     for (auto name : {"m", "n", "k"}) expect.push_back(json::array({name, "i32"}));
+    if (stream) {
+        expect.push_back(json::array({"workers", "i32"}));
+        ptr("scratch");
+    }
     if (!maps.empty())
         expect.push_back(json::array({"maps", "tensormap[" + std::to_string(maps.size()) + "]"}));
     require(launch.at("params") == expect, "Unexpected native PTX parameters");
@@ -92,21 +95,41 @@ Contract validate(const json& h, const glptx_format& f) {
                 "Invalid NVFP4 tensor map");
         return item.at(2).get<int>();
     };
-    int a = rows(0, "a", 64, 64);
+    const int panel = tile[2] / (8 / f.activation_bits);
+    require((panel == 64 || panel == 128) && tile[2] == panel * (8 / f.activation_bits),
+            "Unsupported NVFP4 TMA panel");
+    int a = rows(0, "a", panel, panel);
     require(rows(1, "sa", 16, 0) == a, "Mismatched scale map");
     const auto& width = maps.back().at(1);
     require(width == 32 || width == 64, "Invalid output tensor map width");
     const int cols = width.get<int>();
-    return {Abi::Tiled, int(maps.size()), a, rows(maps.size()-1, "c", cols, 2*cols),
+    Contract c{Abi::Tiled, int(maps.size()), a, rows(maps.size()-1, "c", cols, 2*cols),
             maps.size() == 4 ? rows(2, "sb", 128, 0) : 0, cols};
+    c.panel_k = tile[2];
+    if (stream) {
+        c.reduction = Reduction::Stream;
+        // Each worker owns complete pairs of K panels sharing one scale transfer.
+        c.panel_k = launch_size(launch.at("panel_k"));
+        require(c.panel_k == unsigned(2 * tile[2]), "Invalid NVFP4 Stream-K panel");
+        c.max_splits = launch_size(launch.at("max_splits"));
+        c.reduce_threads = launch_size(launch.at("reduce_threads"));
+        c.reduce_shared = launch_size(launch.at("reduce_shared_bytes"));
+        c.fractional_limit = launch_size(launch.at("fractional_limit"));
+        c.pairwise_reduction = launch.value("pairwise_reduction", false);
+        require(a == tile[0] && tile[1] <= 256 && c.reduce_threads && c.reduce_shared &&
+                launch.at("partial_tile_bytes") == a * tile[1] * sizeof(float),
+                "Invalid NVFP4 partial tile");
+    }
+    return c;
 }
 
 void encode_maps(Packet& buf, const Contract& cfg, const glptx_format& f, ShapeDense shape) {
     const auto [m,n,k] = shape;
-    const TiledScalars header{0, 0, 0, m, n, k};
-    std::memcpy(buf.scalar, &header, offsetof(TiledScalars, k) + sizeof(int));
     MapEncoder encode{buf.maps};
-    encode(0, CU_TENSOR_MAP_DATA_TYPE_UINT8, k/(8/f.activation_bits), m, 64, cfg.rows, CU_TENSOR_MAP_SWIZZLE_64B);
+    const int steps = cfg.reduction == Reduction::Stream ? 2 : 1;
+    const int cols = cfg.panel_k ? cfg.panel_k / steps / (8 / f.activation_bits) : 64;
+    encode(0, CU_TENSOR_MAP_DATA_TYPE_UINT8, k/(8/f.activation_bits), m, cols, cfg.rows,
+           cols == 128 ? CU_TENSOR_MAP_SWIZZLE_128B : CU_TENSOR_MAP_SWIZZLE_64B);
     encode(cfg.maps == 5 ? 2 : 1, CU_TENSOR_MAP_DATA_TYPE_UINT8, k/f.group_size, m, 16, cfg.rows,
            CU_TENSOR_MAP_SWIZZLE_NONE);
     if (cfg.sb_rows)
@@ -121,7 +144,7 @@ CUresult bind(Packet& buf, const Contract& cfg, int, CUdeviceptr, CUdeviceptr sb
 }
 
 template<class Plan>
-CUresult fill(const Plan& p, const glptx_buffers& b, CUdeviceptr,
+CUresult fill(const Plan& p, const glptx_buffers& b, CUdeviceptr scratch,
               Packet& buf, bool fixed_weights) {
     const auto& cfg = p.contract;
     if (cfg.abi == Abi::Tiled) {
@@ -131,8 +154,9 @@ CUresult fill(const Plan& p, const glptx_buffers& b, CUdeviceptr,
             std::memcpy(&buf, &p.maps->initial, offsetof(Packet, maps) + 3*sizeof(CUtensorMap));
         else
             std::memcpy(&buf, &p.maps->initial, offsetof(Packet, maps) + 4*sizeof(CUtensorMap));
-        const CUdeviceptr ptrs[] = {b.b, b.b_scales, b.alpha};
-        std::memcpy(buf.scalar, ptrs, sizeof(ptrs));
+        const auto [m,n,k] = p.shape;
+        const TiledScalars args{b.b, b.b_scales, b.alpha, m, n, k, p.launch.grid, scratch};
+        std::memcpy(buf.scalar, &args, sizeof(args));
     } else {
         auto s = p.shape;
         LegacyScalars data{b.a,b.b,b.c,b.b_scales,0,b.a_scales,s.m,s.n,s.k,p.kernel->bucket,
@@ -161,7 +185,7 @@ constexpr Format format{
     {"dense_nvfp4_v1", activation.scale_dtype, "bf16", "fp32", activation.activation_bits,
      4, activation.group_size, true, 256, activation.scale_row_multiple},
     activation,
-    "gemlite_nvfp4_w64_lane4", "gemlite_pack_nvfp4", nullptr, 128, 64, false, false,
+    "gemlite_nvfp4_w64_lane4", "gemlite_pack_nvfp4", "nvfp4_reduce", 128, 64, false, false,
     validate, encode_maps, fill<glptx_plan>, bind
 };
 
@@ -172,31 +196,35 @@ struct QuantEntries {
     CUfunction flat = nullptr, max8 = nullptr;
 };
 
-static bool fused_v2(int m, int stride, int k, int mode, CUdeviceptr x, CUdeviceptr out) {
+static bool fused_v2(const DeviceInfo& device, int m, int stride, int k, int mode, CUdeviceptr x, CUdeviceptr out) {
     if (m <= 0 || k <= 0 || mode < 0 || mode > 15 || (x & 15) || (out & 3)) return false;
     const int activation = mode & 7;
     const int64_t width = (activation >= 5 ? 2LL : 1LL) * k;
     const int limit = activation == 0 || activation == 5 ? 32768 : 8192;
-    return stride == width && int64_t(m)*k <= limit;
+    // The generated decode and wide entries consume 8 and 32 values per thread.
+    // Respect the kernel's own bounds as well as the device launch limit.
+    const int64_t elements = int64_t(m) * k;
+    const int per_thread = elements <= 8192 ? 8 : 32;
+    return stride == width && elements <= limit && elements <= int64_t(device.max_threads) * per_thread;
 }
 
-static CUresult run_generated(const QuantEntries& f, unsigned max_blocks, unsigned cta,
+static CUresult run_generated(const QuantEntries& f, const DeviceInfo& device, unsigned max_blocks, unsigned cta,
                               unsigned decode_vectors, ShapeActivationQuant s,
                               int mode, bool dynamic, CUdeviceptr x, CUdeviceptr out, CUdeviceptr scales,
                               CUdeviceptr meta, CUdeviceptr scratch, CUdeviceptr weight, CUstream stream) {
     if (out & 3) return CUDA_ERROR_INVALID_VALUE;
     int m = s.m, stride = s.stride, k = s.k;
-    if (dynamic && fused_v2(m, stride, k, mode, x, out)) {
+    if (dynamic && fused_v2(device,m, stride, k, mode, x, out)) {
         void* args[] = {&x, &out, &scales, &meta, &weight, &m, &stride, &k};
         const unsigned per_warp = m*k <= 8192 ? decode_vectors*256 : 256;
-        unsigned threads = std::min(1024u, (unsigned(m)*k+per_warp-1)/per_warp*32);
+        unsigned threads = std::min(unsigned(device.max_threads), (unsigned(m)*k+per_warp-1)/per_warp*32);
         return cuLaunchKernel(m*k <= 8192 ? f.decode : f.wide, 1,1,1,threads,1,1,128,stream,args,nullptr);
     }
     bool flat = f.flat && stride == k && !(x & 15);
     const unsigned reduce_threads = cta ? cta : 256;
     const unsigned span = reduce_threads * 8;
     const unsigned columns = (unsigned(k) + span-1) / span;
-    const unsigned rows = std::min(65535u, unsigned(m));
+    const unsigned rows = std::min(unsigned(device.max_grid_y), unsigned(m));
     if (dynamic) {
         if (!scratch) return CUDA_ERROR_INVALID_VALUE;
         auto status = cuMemsetD32Async(scratch, 0, 1, stream);
@@ -212,24 +240,25 @@ static CUresult run_generated(const QuantEntries& f, unsigned max_blocks, unsign
     const unsigned padded = (unsigned(m)+15)&~15u;
     const unsigned width = threads * 8;
     const unsigned gx = ((flat ? padded : 1)*k + width-1) / width;
-    const unsigned gy = flat ? 1 : std::min(65535u, padded);
+    const unsigned gy = flat ? 1 : std::min(unsigned(device.max_grid_y), padded);
     void* args[] = {&x, &out, &scales, &meta, &scratch, &weight, &m, &stride, &k};
     return cuLaunchKernel(flat ? f.flat : f.pack, gx,gy,1,threads,1,1,0,stream,args,nullptr);
 }
 
 struct Quant {
+    const DeviceInfo& device;
     bool generated;
     CUfunction reduce = nullptr, pack = nullptr, decode = nullptr;
     std::array<QuantEntries,16> modes{};
     unsigned max_blocks, threads, decode_vectors;
 
-    Quant(const json& row, const json& variant, unsigned sms)
-        : generated(row.at("abi") == activation.abi), max_blocks(sms*4),
+    Quant(const json& row, const json& variant, const DeviceInfo& info)
+        : device(info), generated(row.at("abi") == activation.abi), max_blocks(info.sms*4),
           threads(variant.value("threads", 0u)), decode_vectors(variant.value("decode_vectors", 1u)) {
         require((threads == 0 || (threads <= 256 && threads % 32 == 0)) &&
                 (decode_vectors == 1 || decode_vectors == 2), "Invalid NVFP4 activation launch parameters");
     }
-    bool supports_grid(int, int) const { return true; }
+    bool supports_grid(int, int, unsigned) const { return true; }
     bool supports(const ActivationKey& s) const {
         const int divisor = (s.mode & 7) >= 5 ? 2 : 1;
         return s.stride % divisor == 0 && s.k >= s.stride / divisor &&
@@ -237,11 +266,12 @@ struct Quant {
     }
     bool can_fuse(ShapeActivationQuant s, int mode, CUdeviceptr x, CUdeviceptr out) const {
         mode &= ~GLPTX_DYNAMIC_SCALE;
-        return generated ? fused_v2(s.m,s.stride,s.k,mode,x,out)
+        return generated ? fused_v2(device,s.m,s.stride,s.k,mode,x,out)
                          : glptx_quantize_fused(s.m,s.stride,s.k,mode,x,out);
     }
     bool valid(const ActivationKey& key, const QuantArgs& args) const {
-        const auto [x,out,scales,meta,scratch,weight] = args;
+        const auto x = args.x, out = args.out;
+        const auto meta = args.meta, scratch = args.scratch, weight = args.weight;
         if (!meta || ((x|out)&1) || ((meta|scratch)&3) || meta == scratch ||
             (weight && (!key.dynamic || !generated || (weight&3) || weight==meta || weight==scratch)))
             return false;
@@ -274,9 +304,10 @@ struct Quant {
 
     CUresult run(const ActivationKey& key, QuantArgs data, CUstream stream) const {
         auto [m,stride,k,mode,dynamic,weighted,aligned] = key;
-        auto [x,out,scales,meta,scratch,weight] = data;
+        auto x = data.x, out = data.out, scales = data.scales;
+        auto meta = data.meta, scratch = data.scratch, weight = data.weight;
         if (generated)
-            return run_generated(modes[mode], max_blocks, threads, decode_vectors, {m,stride,k},
+            return run_generated(modes[mode], device, max_blocks, threads, decode_vectors, {m,stride,k},
                                  mode, dynamic, x,out,scales,meta,scratch,weight,stream);
         const bool vector = stride == k && !(mode & 7) && !(x & 15) && !(out & 3);
         if (dynamic && glptx_quantize_fused(m, stride, k, mode, x, out)) {

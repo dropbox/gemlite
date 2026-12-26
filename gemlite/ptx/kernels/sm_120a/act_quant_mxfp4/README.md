@@ -1,18 +1,25 @@
-# BF16 and FP16 to MXFP4 on SM120a
+# MXFP4 activation quantization · SM120a
 
-The [manifest](manifest.json) uses the shared activation autotuner. Starting from GemLite's Triton MXFP4 quantizer, each variant uses four lanes per group of 32 inputs, packed BF16 maxima, a power-of-two E8M0 scale and direct FP32 to E2M1 pair conversion. The smaller column index occupies the low nibble.
+## Operation
 
-| File | Behavior |
-|---|---|
-| [act_quant_1x512.ptx](act_quant_1x512.ptx) | Aligned BF16 decode for M = 1–16 at physical K. Supports plain inputs and fused SiLU-mul on [gate \| up]. Each 64-thread CTA processes one live row segment. Row zero also fills the unused scale slots. |
-| [act_quant_32x64.ptx](act_quant_32x64.ptx) | Processes consecutive rows with short K segments and permutes only scale positions. Default for offline misses. |
-| [act_quant_16x128.ptx](act_quant_16x128.ptx) | Reverses the grid axes and favors output retention in L2. |
-| [act_quant_8x256.ptx](act_quant_8x256.ptx) | Processes longer row segments with streaming input loads. |
+Quantize each 32-value group `g` of the transformed input `X` for [A4W4 MXFP4](../a4w4_dense_mxfp4/README.md). Store one power-of-two E8M0 scale per group. `amax` = maximum absolute value.
 
-The three general variants accept contiguous BF16 or FP16. Physical K is a multiple of 64. `qact` handles aligned BF16 rows. `qact_padded` masks the logical row and uses scalar loads when the address or stride prevents a vector load. Separate entry points handle plain FP16, SiLU, GELU, tanh GELU and squared ReLU. The first three nonlinearities optionally multiply by the up projection before packing. Gated input is `[gate | up]` split at the logical width. The result rounds to the input dtype before quantization.
+`s[g] = 2^ceil(log2(max(amax(g) / 6, 2^-30)))` → `Q[g] = E2M1(X[g] / s[g])`
 
-A NaN in a K32 group sets its scale byte to 255. Infinity without a NaN uses scale byte 254 with reciprocal 2⁻¹²⁷. Finite groups retain GemLite’s minimum exponent of −30.
+## Constraints
 
-The output has shape [M,K/2] in bytes. E8M0 scale order is [K/64,ceil(M/128),2,8,2,4,2]. Padded rows store the exponent byte 127. Pass null meta, weight multiplier and scratch to the driver API.
+- BF16 or FP16. SiLU, GELU and tanh-GELU support gating. Squared ReLU runs ungated.
+- GemLite zero-pads K to `K % 64 = 0`. Gated input stores gate then up in each row. Scale storage rounds M up to a multiple of 128.
 
-The saved plain BF16 choices include the flat decode candidate where it won repeat measurements using 16 independent layers in CUDA graphs on eight RTX PRO 6000 Server Edition devices. The [dense kernels](../a4w4_dense_mxfp4/README.md) consume the result directly.
+## PTX files
+
+| PTX (M×K tile) | Implementation | Extra constraints |
+|---|---|---|
+| [act_quant_1x512.ptx](act_quant_1x512.ptx) | 64 threads per segment. Row 0 fills unused scale slots | `M ≤ 16`, 16-byte aligned BF16, no K padding, plain or SiLU-mul |
+| [act_quant_8x256.ptx](act_quant_8x256.ptx) | 256 threads stream input across long row segments | — |
+| [act_quant_16x128.ptx](act_quant_16x128.ptx) | 256 threads, reversed grid axes, L2 retention for outputs | — |
+| [act_quant_32x64.ptx](act_quant_32x64.ptx) | 256 threads cover consecutive rows with short K segments | — |
+
+## M bucketing
+
+Exact `M×input_stride×K×mode×dynamic×fused_alpha×aligned16` matches in this device’s `autotuned_shapes` take priority. [manifest.json](manifest.json) defines `buckets` for reuse (`9 → 16`, capped at `2048`). Round M up for selection only. If no compatible choice exists, tune or use the default when tuning is disabled.

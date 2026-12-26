@@ -1,38 +1,51 @@
-# Dense MXFP8 on SM120a
+# A8W8 MXFP8 matmul · SM120a
 
-The [manifest](manifest.json) maps exact M × K × N measurements to files. Each name gives the output tile and K stage. The shared packer rounds K up to a multiple of 32. Native GEMM uses the rounded K and requires N divisible by 64. Individual tiles require N divisible by their width unless the header specifies n_tail. GEMVs require their stated M. Other files accept M tails.
+## Operation
 
-Weights are compact W64 panels of E4M3. The last K32 half panel occupies only its logical bytes. E8M0 scales are stored in lane order [K/32, N/64, 8, 4, 2]. Every module contains the same weight packer. GEMV decodes E8M0 byte 0 as 2⁻¹²⁷ and byte 255 as NaN, matching the Tensor Core paths. A full K128 stage uses one 128-byte-wide 2D activation transfer and a 3D map for the two packed weight panels. It reads four K32 scale groups. All kernels accumulate in FP32 and output BF16 without a global alpha.
+E4M3 matmul with weights packed in 64-channel panels and FP32 accumulation. Each group `g` of 32 K values has separate E8M0 [activation](../act_quant_mxfp8/README.md) and weight scales.
 
-| File | K multiple | Algorithm |
-|---|---:|---|
-| [gemm_128x128x64_v3.ptx](gemm_128x128x64_v3.ptx) | 32 | Four warps and two pipeline stages with packed scale loads and a compact final K32 transfer. |
-| [gemm_128x128x128_v2.ptx](gemm_128x128x128_v2.ptx) | 32 | Eight compute warps with paired K64 panels, a compact K tail and N64 edge handling. |
-| [gemm_32x128x128.ptx](gemm_32x128x128.ptx) | 32 | Four compute warps share three stages for short, wide projections with K32 tails. |
-| [gemm_streamk_128x128x64.ptx](gemm_streamk_128x128x64.ptx) | 32 | Handles an N64 edge and processes a compact final K32 panel outside the main loop. A continuous three-stage ring brings in the next tile while the output uses a dedicated BF16 buffer. The reducer combines FP32 partials. |
-| [gemm_streamk_128x256x64_v2.ptx](gemm_streamk_128x256x64_v2.ptx) | 32 | Supports unequal worker intervals for grids between half and one wave. Partials use worker plus tile as their slot when workers outnumber tiles. The original file retains the equal-split reduction order. |
-| [gemv_1x8x64.ptx](gemv_1x8x64.ptx) | 32 | Eight warps share eight channels. The main loop advances packed pointers and handles the final K32 panel separately. |
-| [gemm_128x128x128.ptx](gemm_128x128x128.ptx) | 128 | Eight compute warps use two stages and packed adjacent scale loads. TMA handles a final 64-column tile for the LM head. |
-| [gemm_128x128x64_v1.ptx](gemm_128x128x64_v1.ptx) | 64 | Four compute warps issue copies with separate lanes for data and scale tensors. |
-| [gemm_128x128x64_v2.ptx](gemm_128x128x64_v2.ptx) | 64 | One producer warp feeds eight compute warps through a five-stage TMA ring. |
-| [gemm_128x256x64_v2.ptx](gemm_128x256x64_v2.ptx) | 32 | Persistent M-first traversal with one barrier arrival per consumer warp and alternating BF16 strips. |
-| [gemm_128x256x64_v3.ptx](gemm_128x256x64_v3.ptx) | 32 | Persistent N-first traversal with warp specialization and alternating BF16 output strips. Clips the last weight transfer and its barrier transaction count to support 64-column tails. |
-| [gemm_128x64x64_v2.ptx](gemm_128x64x64_v2.ptx) | 64 | One producer feeds 4 compute warps from a 7-stage TMA ring with packed scale loads. Each stage starts on a 512-byte boundary. |
-| [gemm_16x64x64.ptx](gemm_16x64x64.ptx) | 32 | Two warps process adjacent 32-channel panels in separate 24 KiB shared-memory regions. |
-| [gemm_16x32x64.ptx](gemm_16x32x64.ptx) | 32 | One warp shares the weight tile between two eight-row fragments. |
-| [gemm_32x64x64.ptx](gemm_32x64x64.ptx) | 32 | Two warps share a 64-channel tile. Lanes within a quad supply distinct activation scales. Weight scales load in pairs. |
-| [gemm_64x128x128.ptx](gemm_64x128x128.ptx) | 32 | Eight compute warps and one producer use three K128 stages. The same 2D activation map and clipped W64 copies handle a final 32, 64 or 96 values. Also supports a final 64-column tile. |
-| [gemm_64x128x64.ptx](gemm_64x128x64.ptx) | 64 | Four warps consume two TMA stages. One thread issues the copies. |
-| [gemm_64x64x128.ptx](gemm_64x64x128.ptx) | 128 | Four compute warps consume four stages with warp-group register redistribution and packed activation scale loads. |
-| [gemm_64x64x64.ptx](gemm_64x64x64.ptx) | 64 | One producer feeds 2 compute warps from a 5-stage TMA ring. Each stage starts on a 512-byte boundary. |
-| [gemm_8x32x64.ptx](gemm_8x32x64.ptx) | 32 | One warp pipelines eight rows and two sets of sixteen output channels. |
-| [gemm_splitk_16x32x64.ptx](gemm_splitk_16x32x64.ptx) | 32 | Four warps split K within the CTA, reusing sixteen activation rows before a shared FP32 reduction. |
-| [gemm_splitk_64x64x128.ptx](gemm_splitk_64x64x128.ptx) | 128 | Two or four CTAs per tile process disjoint K intervals with packed activation scale loads. A second kernel combines FP32 partials and writes BF16 once. Each partial uses 16 KiB. |
-| [gemm_splitk_8x32x64.ptx](gemm_splitk_8x32x64.ptx) | 32 | Four warps split K within the CTA and reduce eight rows in shared memory. |
-| [gemm_streamk_128x256x64.ptx](gemm_streamk_128x256x64.ptx) | 32 | Distribute contiguous tile and K-panel intervals among resident CTAs. Write complete tiles directly. A second kernel adds FP32 partials across boundaries and rounds once to BF16. |
-| [gemv_1x16x64_v1.ptx](gemv_1x16x64_v1.ptx) | 32 | All sixteen warps share sixteen channels, four lanes per dot product. |
-| [gemv_1x16x64_v2.ptx](gemv_1x16x64_v2.ptx) | 32 | Two groups of eight warps each reduce eight channels. Independent, streaming weight loads overlap the E4M3 conversion. |
-| [gemv_2x16x64.ptx](gemv_2x16x64.ptx) | 32 | Sixteen warps split K for two rows and 16 channels. Narrower tiles increase the number of CTAs while preserving the 2×32 reduction order. |
-| [gemv_2x32x64.ptx](gemv_2x32x64.ptx) | 32 | Two rows share each 32-channel weight panel and the four-lane reductions. |
+`Y[m,n] = BF16(Σ_g (sA[m,g] × sW[n,g] × dot(A[m,g], W[n,g])))`
 
-The smaller within-CTA split-K kernels need at least 256 elements in K. For the cross-CTA 64×64 split-K, the driver takes the largest power of two up to four that fits the SM count and the number of full K128 stages. It rejects fewer than two workers per tile. Both this kernel and Stream-K use caller-owned scratch, reusable in stream order. See [the driver API](../../../gemlite_ptx.h).
+## Constraints
+
+- GemLite zero-pads K to `K % 32 = 0`. N must already satisfy `N % 64 = 0`.
+- Any positive M unless restricted below. Use 16-byte aligned buffers. Each matrix must have fewer than 2³¹ elements.
+
+## PTX files
+
+| PTX (M×N×K tile) | Implementation | Extra constraints |
+|---|---|---|
+| [gemv_1x8x64.ptx](gemv_1x8x64.ptx) | 8 warps share K with FP32 FMA and a separate K32 tail | `M = 1` |
+| [gemv_1x16x64_v1.ptx](gemv_1x16x64_v1.ptx) | 16 warps reduce all 16 channels with FP32 FMA | `M = 1` |
+| [gemv_1x16x64_v2.ptx](gemv_1x16x64_v2.ptx) | Two 8-warp groups each reduce 8 channels with FP32 FMA | `M = 1` |
+| [gemv_2x16x64.ptx](gemv_2x16x64.ptx) | 16 warps share weights across two rows on a narrower channel tile | `M = 2` |
+| [gemv_2x32x64.ptx](gemv_2x32x64.ptx) | 16 warps share weight loads across two FP32 FMA rows | `M = 2` |
+| [gemm_8x32x64.ptx](gemm_8x32x64.ptx) | One warp pipelines two 16-channel fragments with `cp.async` | — |
+| [gemm_16x32x64.ptx](gemm_16x32x64.ptx) | One warp, `cp.async`, weight reuse across two 8-row fragments | — |
+| [gemm_16x64x64.ptx](gemm_16x64x64.ptx) | Two warps stage adjacent 32-channel panels independently | — |
+| [gemm_32x64x64.ptx](gemm_32x64x64.ptx) | Two warps share a 64-channel panel and load scale pairs | — |
+| [gemm_32x128x128.ptx](gemm_32x128x128.ptx) | 3-stage TMA, one producer feeds 4 compute warps, K32 tails | — |
+| [gemm_64x64x64.ptx](gemm_64x64x64.ptx) | 5-stage TMA, one producer warp feeds 2 compute warps | `K % 64 = 0` |
+| [gemm_64x64x128.ptx](gemm_64x64x128.ptx) | 4-stage TMA, 4 compute warps with register redistribution | `K % 128 = 0` |
+| [gemm_64x128x64.ptx](gemm_64x128x64.ptx) | 2-stage TMA, one issuer, 4 compute warps | `K % 64 = 0`, `N % 128 = 0` |
+| [gemm_64x128x128.ptx](gemm_64x128x128.ptx) | 3-stage TMA, 8 compute warps, compact final panel | — |
+| [gemm_128x64x64_v2.ptx](gemm_128x64x64_v2.ptx) | 7-stage TMA, one producer warp feeds 4 compute warps | `K % 64 = 0` |
+| [gemm_128x128x64_v1.ptx](gemm_128x128x64_v1.ptx) | 2-stage TMA, 4 compute warps also issue data and scale copies | `K % 64 = 0`, `N % 128 = 0` |
+| [gemm_128x128x64_v2.ptx](gemm_128x128x64_v2.ptx) | 5-stage TMA, one producer warp feeds 8 compute warps | `K % 64 = 0`, `N % 128 = 0` |
+| [gemm_128x128x64_v3.ptx](gemm_128x128x64_v3.ptx) | 2-stage TMA, 4 warps, packed scale loads and a K32 tail | `N % 128 = 0` |
+| [gemm_128x128x128.ptx](gemm_128x128x128.ptx) | 2-stage TMA, 8 compute warps, two K64 panels per stage | `K % 128 = 0` |
+| [gemm_128x128x128_v2.ptx](gemm_128x128x128_v2.ptx) | 2-stage TMA, 4 producer lanes, compact final panel | — |
+| [gemm_128x256x64_v2.ptx](gemm_128x256x64_v2.ptx) | Persistent warp-specialized TMA, M first for weight reuse | `N % 256 = 0` |
+| [gemm_128x256x64_v3.ptx](gemm_128x256x64_v3.ptx) | Persistent warp-specialized TMA, N first for activation reuse | — |
+| [gemm_splitk_8x32x64.ptx](gemm_splitk_8x32x64.ptx) | 4-way Split-K, 8-row FP32 reduction in shared memory | `K ≥ 256` |
+| [gemm_splitk_16x32x64.ptx](gemm_splitk_16x32x64.ptx) | 4-way Split-K, 16-row FP32 reduction in shared memory | `K ≥ 256` |
+| [gemm_splitk_64x64x128.ptx](gemm_splitk_64x64x128.ptx) | 4-stage TMA, 2 or 4 blocks per tile, separate FP32 reduction | `K % 128 = 0`, `K ≥ 256`, `2 × output tiles ≤ SM count` |
+| [gemm_streamk_128x128x64.ptx](gemm_streamk_128x128x64.ptx) | Fractional Stream-K, continuous 3-stage TMA ring | — |
+| [gemm_streamk_128x256x64.ptx](gemm_streamk_128x256x64.ptx) | Stream-K, warp-specialized TMA, equal splits for small grids | `N % 256 = 0` |
+| [gemm_streamk_128x256x64_v2.ptx](gemm_streamk_128x256x64_v2.ptx) | Warp-specialized TMA, fractional Stream-K and FP32 reduction | `N % 256 = 0` |
+
+## M bucketing
+
+Exact `M×K×N` matches in this device’s `autotuned_shapes` take priority. [manifest.json](manifest.json) defines `buckets` for reuse (`37 → 48`, capped at `16384`). Round M up for selection only. If no compatible choice exists, tune or use the default when tuning is disabled.
+
+The optional `ordered_k` profile in [manifest.json](manifest.json) limits saved and measured choices to full-K kernels for DFlash.

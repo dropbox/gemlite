@@ -1,0 +1,176 @@
+// gemlite_ptx {"id":"gemv_1x8x128_v1","operation":"dense_fp8_block_bf16","target":"sm_120a","layout":"gemlite_fp8_block","constraints":{"fixed_nk":null,"m_tail":false,"n_tail":false,"mnk_multiple":[1,8,128],"index_bits":32,"pointer_alignment":16},"entry":"gemm_MX_kernel","kernel_type":"dense","launch":{"abi":"dense_fp8_block_v1","grid":"ceil(M/BM)*ceil(N/BN)","threads":128,"shared_bytes":512,"params":[["a","ptr"],["b","ptr"],["c","ptr"],["sa","ptr"],["sb","ptr"],["m","i32"],["n","i32"],["k","i32"]],"tensor_maps":[]},"accumulation":"fp32","constexpr":{"BLOCK_SIZE_M":1,"BLOCK_SIZE_N":8,"BLOCK_SIZE_K":128,"group_size":128,"W_nbits":8,"elements_per_sample":1,"meta_dtype":"fp32","acc_dtype":"fp32","output_dtype":"bf16","use_tma":false},"body_sha256":"72c6ae8268b4f82e28cfd9b6e145d3c9e2b51369cb8812301fff2ca501c8307e","origin":"gemlite.triton_kernels.gemv_INT_splitK_kernel","schema":1}
+.version 9.0
+.target sm_120a
+.address_size 64
+.extern .shared .align 16 .b8 global_smem[];
+.visible .entry gemm_MX_kernel(
+.param .u64 arg_a,
+.param .u64 arg_b,
+.param .u64 arg_c,
+.param .u64 arg_sa,
+.param .u64 arg_sb,
+.param .u32 arg_m,
+.param .u32 arg_n,
+.param .u32 arg_k
+)
+.reqntid 128
+{
+.reg .pred %p<4>;
+.reg .b16 %rs<16>;
+.reg .b32 %r<93>;
+.reg .b64 %rd<37>;
+ld.param.b32 %r11, [arg_n];
+ld.param.b64 %rd5, [arg_c];
+mov.u32 %r13, %ctaid.x;
+ld.param.b32 %r14, [arg_m];
+div.s32 %r15, %r13, %r14;
+mul.lo.s32 %r16, %r15, %r14;
+sub.s32 %r2, %r13, %r16;
+ld.param.b32 %r17, [arg_k];
+add.s32 %r18, %r17, 127;
+shl.b32 %r3, %r15, 3;
+mov.u32 %r4, %tid.x;
+and.b32 %r5, %r4, 112;
+mov.b32 %r28, 0f00000000;
+mov.b32 %r90, global_smem;
+ld.param.u32 %r12, [arg_n];
+add.u32 %r12, %r12, 127;
+shr.u32 %r12, %r12, 7;
+ld.param.b64 %rd4, [arg_b];
+ld.param.b64 %rd3, [arg_a];
+mov.u32 %r1, 0;
+ld.param.b64 %rd6, [arg_sb];
+ld.param.b64 %rd7, [arg_sa];
+shr.u32 %r92, %r18, 7;
+ld.param.u32 %r22, [arg_k];
+shr.u32 %r22, %r22, 7;
+mul.lo.s32 %r23, %r2, %r22;
+mad.wide.s32 %rd1, %r23, 4, %rd7;
+bfe.s32 %r24, %r15, 28, 1;
+shr.u32 %r25, %r24, 25;
+add.s32 %r26, %r3, %r25;
+shr.s32 %r27, %r26, 7;
+mad.wide.s32 %rd2, %r27, 4, %rd6;
+and.b32 %r29, %r4, 15;
+shl.b32 %r30, %r29, 3;
+shl.b32 %r91, %r1, 7;
+or.b32 %r31, %r30, %r91;
+shr.u32 %r32, %r5, 4;
+or.b32 %r33, %r3, %r32;
+mad.lo.s32 %r34, %r33, %r17, %r31;
+cvt.s64.s32 %rd8, %r34;
+add.s64 %rd31, %rd4, %rd8;
+mad.lo.s32 %r37, %r2, %r17, %r31;
+cvt.s64.s32 %rd9, %r37;
+add.s64 %rd32, %rd3, %rd9;
+mov.b64 %rd33, {%r28, %r28};
+mov.b64 %rd34, %rd33;
+mov.b64 %rd35, %rd33;
+mov.b64 %rd36, %rd33;
+.reg .b32 ax<2>, axv<2>;
+.reg .b16 axh<4>;
+// A follows the same K slice as B. No shared transpose is needed.
+createpolicy.fractional.L2::evict_last.b64 %rd10, 1.0;
+createpolicy.fractional.L2::evict_first.b64 %rd11, 1.0;
+$L__BB0_2:
+ld.global.L1::evict_last.L2::cache_hint.v2.b32 {ax0,ax1},[%rd32],%rd10;
+ld.global.L1::evict_first.L2::cache_hint.v2.b32 { %r49, %r50 }, [%rd31], %rd11;
+cvt.u16.u32 %rs2, %r49;
+cvt.rn.f16x2.e4m3x2 %r52, %rs2;
+mov.b32 {_, %rs3}, %r49;
+cvt.rn.f16x2.e4m3x2 %r53, %rs3;
+cvt.u16.u32 %rs4, %r50;
+cvt.rn.f16x2.e4m3x2 %r54, %rs4;
+mov.b32 {_, %rs5}, %r50;
+cvt.rn.f16x2.e4m3x2 %r55, %rs5;
+shr.s32 %r59, %r91, 7;
+mad.wide.s32 %rd12, %r59, 4, %rd1;
+mul.lo.s32 %r60, %r59, %r12;
+mad.wide.s32 %rd13, %r60, 4, %rd2;
+mov.b32 {%rs7, %rs8}, %r55;
+cvt.f32.f16 %r61, %rs8;
+cvt.f32.f16 %r62, %rs7;
+mov.b64 %rd14, {%r62, %r61};
+mov.b32 {%rs9, %rs10}, %r54;
+cvt.f32.f16 %r63, %rs10;
+cvt.f32.f16 %r64, %rs9;
+mov.b64 %rd15, {%r64, %r63};
+mov.b32 {%rs11, %rs12}, %r53;
+cvt.f32.f16 %r65, %rs12;
+cvt.f32.f16 %r66, %rs11;
+mov.b64 %rd16, {%r66, %r65};
+mov.b32 {%rs13, %rs14}, %r52;
+cvt.f32.f16 %r67, %rs14;
+cvt.f32.f16 %r68, %rs13;
+mov.b64 %rd17, {%r68, %r67};
+mov.b32 {axh0,axh1},ax0;
+cvt.rn.f16x2.e4m3x2 axv0,axh0;
+mov.b32 {axh2,axh3},axv0;
+cvt.f32.f16 axv0,axh2;
+cvt.f32.f16 axv1,axh3;
+mov.b64 %rd18,{axv0,axv1};
+cvt.rn.f16x2.e4m3x2 axv0,axh1;
+mov.b32 {axh2,axh3},axv0;
+cvt.f32.f16 axv0,axh2;
+cvt.f32.f16 axv1,axh3;
+mov.b64 %rd19,{axv0,axv1};
+mov.b32 {axh0,axh1},ax1;
+cvt.rn.f16x2.e4m3x2 axv0,axh0;
+mov.b32 {axh2,axh3},axv0;
+cvt.f32.f16 axv0,axh2;
+cvt.f32.f16 axv1,axh3;
+mov.b64 %rd20,{axv0,axv1};
+cvt.rn.f16x2.e4m3x2 axv0,axh1;
+mov.b32 {axh2,axh3},axv0;
+cvt.f32.f16 axv0,axh2;
+cvt.f32.f16 axv1,axh3;
+mov.b64 %rd21,{axv0,axv1};
+mul.f32x2 %rd22, %rd18, %rd17;
+mul.f32x2 %rd23, %rd19, %rd16;
+mul.f32x2 %rd24, %rd20, %rd15;
+mul.f32x2 %rd25, %rd21, %rd14;
+ld.global.b32 { %r56 }, [%rd12];
+ld.global.b32 { %r57 }, [%rd13];
+mul.f32 %r69, %r56, %r57;
+mov.b64 %rd26, {%r69, %r69};
+fma.rn.f32x2 %rd36, %rd25, %rd26, %rd36;
+fma.rn.f32x2 %rd35, %rd24, %rd26, %rd35;
+fma.rn.f32x2 %rd34, %rd23, %rd26, %rd34;
+fma.rn.f32x2 %rd33, %rd22, %rd26, %rd33;
+add.s64 %rd32, %rd32, 128;
+add.s64 %rd31, %rd31, 128;
+add.s32 %r92, %r92, -1;
+add.s32 %r91, %r91, 128;
+setp.ne.b32 %p2, %r92, 0;
+@%p2 bra $L__BB0_2;
+and.b32 %r70, %r4, 7;
+add.f32x2 %rd28, %rd33, %rd34;
+add.f32x2 %rd29, %rd35, %rd36;
+add.f32x2 %rd30, %rd28, %rd29;
+mov.b64 {%r71, %r72}, %rd30;
+add.f32 %r73, %r71, %r72;
+shfl.sync.bfly.b32 %r74, %r73, 8, 31, -1;
+add.f32 %r75, %r73, %r74;
+shfl.sync.bfly.b32 %r76, %r75, 4, 31, -1;
+add.f32 %r77, %r75, %r76;
+shfl.sync.bfly.b32 %r78, %r77, 2, 31, -1;
+add.f32 %r79, %r77, %r78;
+shfl.sync.bfly.b32 %r80, %r79, 1, 31, -1;
+add.f32 %r81, %r79, %r80;
+bar.sync 0;
+shr.u32 %r82, %r5, 2;
+add.s32 %r83, %r90, %r82;
+st.shared.b32 [%r83], %r81;
+bar.sync 0;
+shl.b32 %r84, %r70, 2;
+add.s32 %r85, %r90, %r84;
+ld.shared.b32 %r86, [%r85];
+mad.lo.s32 %r87, %r2, %r11, %r70;
+add.s32 %r88, %r87, %r3;
+mad.wide.s32 %rd27, %r88, 2, %rd5;
+cvt.rn.bf16.f32 %rs15, %r86;
+and.b32 %r89, %r4, 120;
+setp.eq.b32 %p3, %r89, 0;
+@%p3 st.global.b16 [%rd27], { %rs15 };
+ret;
+}

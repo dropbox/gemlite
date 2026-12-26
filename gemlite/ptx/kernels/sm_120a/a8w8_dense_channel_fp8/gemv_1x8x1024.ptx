@@ -1,0 +1,130 @@
+// gemlite_ptx {"id":"gemv_1x8x1024","operation":"dense_fp8_channel_bf16","target":"sm_120a","layout":"gemlite_fp8_channel","constraints":{"fixed_nk":null,"m_tail":false,"n_tail":false,"mnk_multiple":[1,8,64],"index_bits":32,"pointer_alignment":16,"fixed_m":1},"entry":"gemm_MX_kernel","kernel_type":"dense","launch":{"abi":"dense_fp8_channel_v1","grid":"ceil(M/BM)*ceil(N/BN)","threads":512,"shared_bytes":512,"params":[["a","ptr"],["b","ptr"],["c","ptr"],["sa","ptr"],["sb","ptr"],["m","i32"],["n","i32"],["k","i32"]],"tensor_maps":[]},"accumulation":"fp32","constexpr":{"BLOCK_SIZE_M":1,"BLOCK_SIZE_N":8,"BLOCK_SIZE_K":1024,"group_size":1,"W_nbits":8,"elements_per_sample":1,"meta_dtype":"fp32","acc_dtype":"fp32","output_dtype":"bf16","use_tma":false},"body_sha256":"0913b56e4766e48324fc2a3647e445bc29ceba64ca26fa7821677a6dbebefe73","origin":"gemlite.triton_kernels.gemv_INT_splitK_kernel","schema":1}
+.version 9.0
+.target sm_120a
+.address_size 64
+.extern .shared .align 16 .b8 global_smem[];
+.visible .entry gemm_MX_kernel(
+.param .u64 arg_a,
+.param .u64 arg_b,
+.param .u64 arg_c,
+.param .u64 arg_sa,
+.param .u64 arg_sb,
+.param .u32 arg_m,
+.param .u32 arg_n,
+.param .u32 arg_k
+)
+.reqntid 512
+{
+.reg .b32 t, lane, warp, channel, k, p, i, j, x<8>, w<16>, c<4>, tmp, addr, s, sum, sa, sb;
+.reg .b64 a,b,hi,out,scale;
+.reg .b16 bf;
+.reg .pred valid, full;
+ld.param.u64 a,[arg_a];
+ld.param.u64 b,[arg_b];
+ld.param.u64 out,[arg_c];
+ld.param.u64 scale,[arg_sa];
+ld.global.f32 sa,[scale];
+ld.param.u64 scale,[arg_sb];
+ld.param.u32 k,[arg_k];
+.reg .b64 stream,reuse;
+createpolicy.fractional.L2::evict_last.b64 reuse,1.0;
+createpolicy.fractional.L2::evict_first.b64 stream,1.0;
+mov.u32 t,%tid.x;
+mov.u32 lane,%laneid;
+shr.u32 warp,t,5;
+and.b32 j,lane,3;
+shr.u32 i,lane,2;
+// One warp covers eight channels and 64 K values. Broadcast the same
+// activation row through all 16 MMA rows and keep only the first result.
+mov.u32 channel,%ctaid.x;
+mul.lo.u32 channel,channel,8;
+add.u32 tmp,channel,i;
+mul.wide.u32 hi,tmp,k;
+add.u64 b,b,hi;
+mad.lo.u32 tmp,warp,4,j;
+shl.b32 p,tmp,4;
+cvt.u64.u32 hi,p;
+add.u64 a,a,hi;
+add.u64 b,b,hi;
+add.u32 tmp,channel,t;
+mad.wide.u32 out,tmp,2,out;
+mad.wide.u32 scale,tmp,4,scale;
+setp.lt.u32 valid,t,8;
+@valid ld.global.f32 sb,[scale];
+mov.u32 c0,0;
+mov.u32 c1,0;
+mov.u32 c2,0;
+mov.u32 c3,0;
+add.u32 tmp,p,1024;
+setp.ge.u32 full,tmp,k;
+@full bra $tail;
+$loop:
+ld.global.L1::evict_last.L2::cache_hint.v4.b32 {x0,x1,x2,x3},[a+0],reuse;
+ld.global.L1::evict_first.L2::cache_hint.v4.b32 {w0,w1,w2,w3},[b+0],stream;
+ld.global.L1::evict_last.L2::cache_hint.v4.b32 {x4,x5,x6,x7},[a+1024],reuse;
+ld.global.L1::evict_first.L2::cache_hint.v4.b32 {w8,w9,w10,w11},[b+1024],stream;
+mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {c0,c1,c2,c3},{x0,x0,x1,x1},{w0,w1},{c0,c1,c2,c3};
+mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {c0,c1,c2,c3},{x2,x2,x3,x3},{w2,w3},{c0,c1,c2,c3};
+mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {c0,c1,c2,c3},{x4,x4,x5,x5},{w8,w9},{c0,c1,c2,c3};
+mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {c0,c1,c2,c3},{x6,x6,x7,x7},{w10,w11},{c0,c1,c2,c3};
+add.u64 a,a,2048;
+add.u64 b,b,2048;
+add.u32 p,p,2048;
+add.u32 tmp,p,1024;
+setp.lt.u32 full,tmp,k;
+@full bra $loop;
+$tail:
+// K is a multiple of 64, so this predicate is uniform within each warp.
+setp.ge.u32 full,p,k;
+@full bra $end;
+ld.global.L1::evict_last.L2::cache_hint.v4.b32 {x0,x1,x2,x3},[a+0],reuse;
+ld.global.L1::evict_first.L2::cache_hint.v4.b32 {w0,w1,w2,w3},[b+0],stream;
+mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {c0,c1,c2,c3},{x0,x0,x1,x1},{w0,w1},{c0,c1,c2,c3};
+mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {c0,c1,c2,c3},{x2,x2,x3,x3},{w2,w3},{c0,c1,c2,c3};
+$end:
+// Store eight partials per warp, then reduce the 16 K stripes in FP32.
+mov.u32 addr,global_smem;
+mad.lo.u32 s,warp,32,addr;
+mad.lo.u32 s,j,8,s;
+setp.lt.u32 full,lane,4;
+@full st.shared.v2.b32 [s],{c0,c1};
+bar.sync 0;
+@!valid ret;
+mad.lo.u32 s,t,4,addr;
+ld.shared.b32 w0,[s+0];
+ld.shared.b32 w1,[s+32];
+ld.shared.b32 w2,[s+64];
+ld.shared.b32 w3,[s+96];
+ld.shared.b32 w4,[s+128];
+ld.shared.b32 w5,[s+160];
+ld.shared.b32 w6,[s+192];
+ld.shared.b32 w7,[s+224];
+ld.shared.b32 w8,[s+256];
+ld.shared.b32 w9,[s+288];
+ld.shared.b32 w10,[s+320];
+ld.shared.b32 w11,[s+352];
+ld.shared.b32 w12,[s+384];
+ld.shared.b32 w13,[s+416];
+ld.shared.b32 w14,[s+448];
+ld.shared.b32 w15,[s+480];
+add.rn.f32 w0,w0,w1;
+add.rn.f32 w2,w2,w3;
+add.rn.f32 w4,w4,w5;
+add.rn.f32 w6,w6,w7;
+add.rn.f32 w8,w8,w9;
+add.rn.f32 w10,w10,w11;
+add.rn.f32 w12,w12,w13;
+add.rn.f32 w14,w14,w15;
+add.rn.f32 w0,w0,w2;
+add.rn.f32 w4,w4,w6;
+add.rn.f32 w8,w8,w10;
+add.rn.f32 w12,w12,w14;
+add.rn.f32 w0,w0,w4;
+add.rn.f32 w8,w8,w12;
+add.rn.f32 w0,w0,w8;
+mul.rn.f32 tmp,sa,sb;
+mul.rn.f32 sum,w0,tmp;
+cvt.rn.bf16.f32 bf,sum;
+st.global.b16 [out],bf;
+ret;
+}

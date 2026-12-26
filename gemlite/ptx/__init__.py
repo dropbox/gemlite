@@ -6,12 +6,18 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
-from threading import Lock
+from threading import Lock, local
 import weakref
 
 import torch
 
-from .packing import FORMATS, MXFP4, MXFP8, NVFP4, PACKERS, prepare_weights
+# Read the actual stream on every call, including CUDA graph capture.
+_stream_ptr = getattr(torch._C, "_cuda_getCurrentRawStream",
+                      lambda index: torch.cuda.current_stream(index).cuda_stream)
+_get_device = getattr(torch._C, "_cuda_getDevice", torch.cuda.current_device)
+
+from .rmsnorm import rmsnorm_quantize
+from .packing import FORMATS, FP8_CHANNEL, FP8_BLOCK, MXFP4, MXFP8, NVFP4, PACKERS, prepare_weights
 
 
 KERNELS = Path(__file__).parent / "kernels"
@@ -21,24 +27,47 @@ KERNELS = Path(__file__).parent / "kernels"
 DEFAULT_MANIFEST = KERNELS / "sm_120a" / NVFP4.bundle / "manifest.json"
 MXFP4_MANIFEST = KERNELS / "sm_120a" / MXFP4.bundle / "manifest.json"
 MXFP8_MANIFEST = KERNELS / "sm_120a" / MXFP8.bundle / "manifest.json"
+FP8_CHANNEL_MANIFEST = KERNELS / "sm_120a" / FP8_CHANNEL.bundle / "manifest.json"
+FP8_BLOCK_MANIFEST = KERNELS / "sm_120a" / FP8_BLOCK.bundle / "manifest.json"
 
 
 _dispatches = weakref.WeakSet()
+# Own launch templates only while hot. Dispatches retain bucket winners
+# and their CUDA modules independently for the lifetime of captured graphs.
+_PLAN_CACHE = {}
+_PLAN_CACHE_LOCK = Lock()
+_PLAN_CACHE_LIMIT = 2048
+_scratch = local()  # One bounded eager buffer per calling thread.
 _autotune = "fast"
 
 
 def set_autotune(mode):
     """Select fast, max or None before loading plans. Existing GEMM handles stay fixed."""
-    global _autotune
+    global _autotune, _PLAN_CACHE
     if mode in ("none", "None", "off"):
         mode = None
     if mode not in ("fast", "max", None):
         raise ValueError("Expected PTX autotune mode fast, max or None")
-    if mode != _autotune:
+    with _PLAN_CACHE_LOCK:
+        if mode == _autotune:
+            return
         for dispatch in list(_dispatches):
             dispatch.set_autotune(mode or "none")
         _autotune = mode
         _cached_plan.cache_clear()
+        # A concurrent miss can finish under the previous policy. Give the
+        # new policy a fresh table so it never inherits that stale plan.
+        _PLAN_CACHE = {}
+        _scratch.last = None
+
+
+def _cache_plan(plans, key, plan):
+    with _PLAN_CACHE_LOCK:
+        if plans is not _PLAN_CACHE or key in plans:
+            return
+        if len(plans) >= _PLAN_CACHE_LIMIT:
+            del plans[next(iter(plans))]
+        plans[key] = plan
 
 
 # Keep ctypes callbacks alive for every dispatch using the Python adapter.
@@ -83,6 +112,10 @@ def _driver():
     lib.glptx_error.restype = ct.c_char_p
     lib.glptx_has_quantizer.argtypes = [ptr]
     lib.glptx_can_fuse_alpha.argtypes = [ptr]
+    lib.glptx_rmsnorm_submit.argtypes = [ptr, ct.c_size_t]
+    lib.glptx_rmsnorm_quantize.argtypes = [
+        ptr, ct.c_int, ct.c_int, ct.c_int, ct.c_float, *([ct.c_uint64] * 7), ptr,
+    ]
     lib.glptx_load_quantizer.argtypes = [ptr, ct.POINTER(ptr)]
     lib.glptx_release_quantizer.argtypes = [ptr]
     lib.glptx_release_quantizer.restype = None
@@ -100,6 +133,7 @@ def _driver():
     lib.glptx_load_packer.argtypes = [ct.c_char_p, ct.c_int, ct.c_int, ct.POINTER(ptr)]
     lib.glptx_open.argtypes = [ct.c_char_p, ct.POINTER(ptr)]
     lib.glptx_open_tuned.argtypes = [ct.c_char_p, ct.c_char_p, ct.c_char_p, ct.POINTER(ptr)]
+    lib.glptx_open_ordered.argtypes = [ct.c_char_p, ct.c_char_p, ct.c_char_p, ct.c_int, ct.POINTER(ptr)]
     lib.glptx_open_for_tuning.argtypes = lib.glptx_open_tuned.argtypes
     lib.glptx_set_autotune.argtypes = [ptr, ct.c_char_p]
     lib.glptx_set_allocator.argtypes = [ptr, type(_allocate_eviction), type(_release_eviction)]
@@ -123,6 +157,9 @@ def _driver():
     lib.glptx_workspace_bytes.restype = ct.c_size_t
     workspace = [ct.c_uint64, ct.c_size_t]
     lib.glptx_gemm_workspace.argtypes = [ptr, ct.POINTER(_Buffers), *workspace, ptr]
+    lib.glptx_dense_scratch_bytes.argtypes = [ptr]
+    lib.glptx_dense_scratch_bytes.restype = ct.c_size_t
+    lib.glptx_dense_forward.argtypes = [ptr, ptr, ct.c_int, ct.c_int, *([ct.c_uint64]*8), ct.c_size_t, ptr]
     lib.glptx_bind_workspace.argtypes = [ptr, ct.POINTER(_Buffers), *workspace, ct.POINTER(ptr)]
     lib.glptx_launch_weights_workspace.argtypes = [ptr, *([ct.c_uint64]*4), *workspace, ptr]
     lib.glptx_launch.argtypes = [ptr, ptr]
@@ -267,14 +304,18 @@ class BoundWeights:
 class _Dispatch:
     """Own the native manifest snapshot, loaded modules and bucket choices."""
 
-    def __init__(self, path, device, *, retune=False):
+    def __init__(self, path, device, *, retune=False, ordered=False):
         self.quant = None
         self.quant_lock = Lock()
         mode = _autotune or "none"
         lib = _driver()
         self.handle = ct.c_void_p()
-        open_dispatch = lib.glptx_open_for_tuning if retune else lib.glptx_open_tuned
-        if open_dispatch(os.fsencode(path), None, mode.encode(), ct.byref(self.handle)):
+        if ordered:
+            status = lib.glptx_open_ordered(os.fsencode(path), None, mode.encode(), retune, ct.byref(self.handle))
+        else:
+            open_dispatch = lib.glptx_open_for_tuning if retune else lib.glptx_open_tuned
+            status = open_dispatch(os.fsencode(path), None, mode.encode(), ct.byref(self.handle))
+        if status:
             raise RuntimeError(lib.glptx_error().decode())
         weakref.finalize(self, lib.glptx_close, self.handle)
         if lib.glptx_set_allocator(self.handle, _allocate_eviction, _release_eviction):
@@ -283,7 +324,11 @@ class _Dispatch:
         self.has_quantizer = bool(lib.glptx_has_quantizer(self.handle))
         self.can_fuse_alpha = bool(lib.glptx_can_fuse_alpha(self.handle))
         if not retune:
-            _dispatches.add(self)
+            with _PLAN_CACHE_LOCK:
+                # Opening a dispatch can overlap a policy change.
+                if mode != (_autotune or "none"):
+                    self.set_autotune(_autotune or "none")
+                _dispatches.add(self)
 
     def quant_handle(self):
         if self.quant is None:
@@ -307,12 +352,12 @@ class _Dispatch:
 _open_dispatch = lru_cache(maxsize=None)(_Dispatch)
 
 
-def _cached_dispatch(source, device):
+def _cached_dispatch(source, device, *, ordered=False):
     directory = _architecture(device.index)
     # Explicit paths are absolute. Normalize before caching so direct and
     # layer calls share the same native dispatch and measured winners.
     path = source if os.path.isabs(source) else str(directory / source / "manifest.json")
-    return _open_dispatch(path, device)
+    return _open_dispatch(path, device, ordered=ordered)
 
 
 _ACTIVATION = {name: i for i, name in enumerate((
@@ -321,7 +366,7 @@ _ACTIVATION = {name: i for i, name in enumerate((
 
 
 class Plan:
-    def __init__(self, path, m, n, k, device, *, retune=False):
+    def __init__(self, path, m, n, k, device, *, retune=False, ordered=False):
         self.lib = _driver()
         self.m, self.n, self.k, self.device = m, n, k, device
         with torch.cuda.device(device):
@@ -331,7 +376,8 @@ class Plan:
             if not capturing:
                 # Materialize a current context even when load() precedes tensor allocation.
                 torch.empty(1, device=device)
-            self._dispatch = _Dispatch(path, device, retune=True) if retune else _cached_dispatch(path, device)
+            self._dispatch = (_Dispatch(path, device, retune=True, ordered=ordered) if retune
+                              else _cached_dispatch(path, device, ordered=ordered))
             self.can_fuse_alpha = self._dispatch.can_fuse_alpha
             rows = 0 if m is None else m
             # After LRU eviction, capture can rebuild a plan from an already
@@ -349,7 +395,6 @@ class Plan:
         self.weight_elements_per_byte = 8 // fmt.weight_bits
         self.activation_elements_per_byte = 8 // fmt.activation_bits
         self.packed_k = k // self.activation_elements_per_byte
-        self.scale_k = k // fmt.group_size
         self.scale_row_multiple = fmt.scale_row_multiple
         self.has_alpha = bool(fmt.has_alpha)
         self.scale_dtype = _DTYPES[fmt.scale_dtype]
@@ -357,6 +402,7 @@ class Plan:
         self.requires_pack = bool(self.lib.glptx_requires_pack(self.handle))
         self.layout = self.lib.glptx_layout(self.handle).decode()
         self.packer = PACKERS[self.layout]
+        self.scale_k = self.packer.rule.scale_columns(k)
         self.a_dtype = self.packer.activation_dtype
 
     @property
@@ -379,7 +425,7 @@ class Plan:
         rows = (self.m + self.scale_row_multiple - 1) // self.scale_row_multiple * self.scale_row_multiple
         return self.packer.scale_shape(self, rows, scales)
 
-    def buffers(self, tensors):
+    def _validate_buffers(self, tensors):
         a, b, sa, sb, alpha, out = tensors
         m, n, k = self.m, self.n, self.k
         for t in tensors:
@@ -400,6 +446,9 @@ class Plan:
             raise ValueError("PTX alpha must be a single FP32 scale")
         if not self.has_alpha and alpha is not None:
             raise ValueError(f"{self.operation} does not use alpha")
+
+    def buffers(self, tensors):
+        self._validate_buffers(tensors)
         return _Buffers(*(t.data_ptr() if t is not None else 0 for t in tensors))
 
     def tuning_results(self):
@@ -495,11 +544,12 @@ def _load_packer(path, n, k, device):
     return _cached_plan(path, None, n, k, device)
 
 
-def load(path, m, n, k, *, device=None, retune=False):
+def load(path, m, n, k, *, device=None, retune=False, ordered=False):
     """Load a trusted manifest or PTX. Pass None for the configured manifest.
 
     retune=True creates an isolated, exact-M dispatch for offline measurement.
     Both dense and activation calls bypass saved and in-process choices.
+    ordered=True restricts GEMM to the ordered K profile of a bundled manifest.
     """
     device = torch.device("cuda" if device is None else device)
     if device.type != "cuda":
@@ -511,11 +561,11 @@ def load(path, m, n, k, *, device=None, retune=False):
     if path is None:
         path = configure(device=device)
     if retune:
-        return Plan(os.path.abspath(path), m, n, k, device, retune=True)
-    return _cached_plan(os.path.abspath(path), m, n, k, device)
+        return Plan(os.path.abspath(path), m, n, k, device, retune=True, ordered=ordered)
+    return _cached_plan(os.path.abspath(path), m, n, k, device, ordered=ordered)
 
 
-def _large_linear(path, x, weights, bias, n, k):
+def _large_linear(path, x, weights, bias, n, k, *, ordered=False):
     limit = (2**31 - 1) // max(n, k)
     chunk = 1 << (limit.bit_length() - 1)
     flat = x.view(-1, x.shape[-1])
@@ -523,7 +573,7 @@ def _large_linear(path, x, weights, bias, n, k):
     b, sb = weights
     for start in range(0, flat.size(0), chunk):
         part = flat[start:start+chunk]
-        plan = _cached_plan(path, part.size(0), n, k, x.device)
+        plan = _cached_plan(path, part.size(0), n, k, x.device, ordered=ordered)
         a, sa, _ = plan.quantize(part)
         plan(a, b, sa, sb, out=y[start:start+chunk])
     if bias is not None:

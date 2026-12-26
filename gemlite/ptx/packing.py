@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Layer-owned NVFP4 and MX weight layouts. Conversion runs only during setup."""
+"""Layer-owned FP8, NVFP4 and MX weight layouts. Conversion runs only during setup."""
 
 from dataclasses import dataclass
 
@@ -26,6 +26,15 @@ class PackingRule:
     fused_activation: bool = False
     weight_zero: int = 0
     independent_rows: bool = False
+    channel_scale_mode: int = 4
+    per_row: bool = False
+    weight_rows_per_scale: int = 1
+
+    def scale_columns(self, k):
+        return 1 if self.per_row else (k + self.group_size - 1) // self.group_size
+
+    def weight_scale_shape(self, n, k):
+        return (n + self.weight_rows_per_scale - 1) // self.weight_rows_per_scale, self.scale_columns(k)
 
     @property
     def key(self):
@@ -44,24 +53,26 @@ class PackingRule:
             raise ValueError("Packed weights exceed signed 32-bit indexing")
         per_byte = 8 // self.weight_bits
         columns = (k + per_byte - 1) // per_byte if packed else k
-        groups = (k + self.group_size - 1) // self.group_size
+        scale_shape = self.weight_scale_shape(n, k)
         if weight.dtype != self.weight_dtype or weight.shape != (n, columns):
             raise ValueError(f"Expected {self.weight_dtype} weights of shape {(n, columns)}")
-        if scales is None or scales.shape != (n, groups) or scales.dtype not in (self.scale_dtype, torch.uint8):
-            raise ValueError(f"Expected {self.scale_dtype} scales of shape {(n, groups)}, including any partial group")
+        if scales is None or scales.shape != scale_shape or (scales.dtype != self.scale_dtype and
+                not (scales.dtype == torch.uint8 and self.scale_dtype.itemsize == 1)):
+            raise ValueError(f"Expected {self.scale_dtype} scales of shape {scale_shape}, including any partial group")
         if not weight.is_cuda or scales.device != weight.device:
             raise ValueError("Pack PTX weights and scales on the same CUDA device")
 
         # Pad in byte storage. E4M3/E8M0 are bit representations, not casts.
         w = weight.view(torch.uint8)
-        s = scales.view(torch.uint8)
+        s = scales if scales.dtype == self.scale_dtype else scales.view(self.scale_dtype)
         target = physical // per_byte if packed else physical
         if target != columns:
             w = torch.nn.functional.pad(w, (0, target - columns), value=self.weight_zero)
-        extra = physical // self.group_size - groups
+        extra = self.scale_columns(physical) - scale_shape[1]
         if extra:
-            s = torch.nn.functional.pad(s, (0, extra), value=self.scale_one)
-        return w.view(self.weight_dtype), s.view(self.scale_dtype), physical
+            storage = s.view(torch.uint8) if s.element_size() == 1 else s
+            s = torch.nn.functional.pad(storage, (0, extra), value=self.scale_one).view(self.scale_dtype)
+        return w.view(self.weight_dtype), s, physical
 
 
 # Each weight layout declares its own alignment and neutral scale encoding.
@@ -80,9 +91,19 @@ MXFP4 = PackingRule("dense_mxfp4_v1", "a4w4_dense_mxfp4", DType.MXFP4,
                     k_alignment=64, n_alignment=64, weight_bits=4, group_size=32,
                     weight_dtype=torch.uint8, scale_dtype=torch.float8_e8m0fnu, scale_one=127,
                     vllm_scheme="A4W4_MXFP_DYNAMIC", independent_rows=True, fused_activation=True)
-FORMATS = {spec.abi: spec for spec in (NVFP4, MXFP8, MXFP4)}
+FP8_CHANNEL = PackingRule("dense_fp8_channel_v1", "a8w8_dense_channel_fp8", DType.FP8,
+                          k_alignment=32, n_alignment=64, weight_bits=8, group_size=1,
+                          weight_dtype=torch.float8_e4m3fn, scale_dtype=torch.float32, scale_one=1,
+                          vllm_scheme="A8W8_FP8_DYNAMIC", independent_rows=True, fused_activation=True,
+                          channel_scale_mode=3, per_row=True)
+FP8_BLOCK = PackingRule("dense_fp8_block_v1", "a8w8_dense_block_fp8", DType.FP8,
+                        k_alignment=128, n_alignment=64, weight_bits=8, group_size=128,
+                        weight_dtype=torch.float8_e4m3fn, scale_dtype=torch.float32, scale_one=1,
+                        vllm_scheme="A8W8_FP8_DYNAMIC", independent_rows=True, fused_activation=True,
+                        channel_scale_mode=5, weight_rows_per_scale=128)
+FORMATS = {spec.abi: spec for spec in (NVFP4, MXFP8, MXFP4, FP8_CHANNEL, FP8_BLOCK)}
 VLLM_SCHEMES = frozenset(rule.vllm_scheme for rule in FORMATS.values())
-FUSED_ACTIVATIONS = frozenset(rule.input_dtype for rule in FORMATS.values() if rule.fused_activation)
+FUSED_ACTIVATIONS = frozenset((r.input_dtype, r.channel_scale_mode) for r in FORMATS.values() if r.fused_activation)
 
 
 # Stable checkpoint IDs. Never reuse an ID for a different physical layout.
@@ -90,6 +111,7 @@ class NVFP4Linear:
     id = 1
     rule = NVFP4
     activation_dtype = torch.uint8
+    has_alpha = True
     uses_workspace = False
 
     @staticmethod
@@ -103,19 +125,6 @@ class NVFP4Linear:
     def check_input(plan, x, meta, activation, weight):
         if x.dtype not in (torch.float16, torch.bfloat16):
             raise ValueError("NVFP4 expects FP16 or BF16 activations")
-
-    @staticmethod
-    def quantize_layer(plan, x, tensors, activation):
-        if len(tensors) > 4:
-            input_scale, alpha = tensors[4:]
-            a, sa, _ = plan.quantize(x, input_scale, activation)
-            return a, sa, alpha
-        from .. import core
-        scale = core.GEMLITE_NVFP4_META_SCALES[x.device.index] if core.GEMLITE_FAST_NVFP4 else None
-        if scale is None and plan.can_fuse_alpha:
-            return plan.quantize_for_gemm(x, tensors[3], activation)
-        a, sa, multiplier = plan.quantize(x, scale, activation)
-        return a, sa, 1.0 / (tensors[3] * multiplier)
 
     @staticmethod
     def views(weight, scales, packed):
@@ -137,6 +146,7 @@ class NVFP4Linear:
 
 
 class NVFP4W64(NVFP4Linear):
+    uses_workspace = True
     id = 2
     rule = NVFP4
 
@@ -159,7 +169,19 @@ class NVFP4W64(NVFP4Linear):
         return _pack_w64(plan, b, sb, weights, scales)
 
 
-class MXW64:
+class LocalScales:
+    """Quantize without a tensor-wide multiplier."""
+    has_alpha = False
+
+    @staticmethod
+    def check_input(plan, x, meta, activation, weight):
+        factor = 2 if activation.endswith("_and_mul") else 1
+        if (x.dtype not in (torch.bfloat16, torch.float16) or x.shape[-1] % factor
+                or x.shape[-1] // factor > plan.k or meta is not None or weight is not None):
+            raise ValueError("PTX requires BF16 or FP16 input without global multipliers")
+
+
+class MXW64(LocalScales):
     """One 32-byte vector per lane-ordered scale (MXFP8) or scale pair (MXFP4)."""
 
     uses_workspace = True
@@ -168,18 +190,6 @@ class MXW64:
     def scale_shape(plan, rows, scales):
         pair = plan.activation_elements_per_byte
         return plan.scale_k // pair, rows * pair
-
-    @staticmethod
-    def check_input(plan, x, meta, activation, weight):
-        factor = 2 if activation.endswith("_and_mul") else 1
-        if (x.dtype not in (torch.bfloat16, torch.float16) or x.shape[-1] % factor
-                or x.shape[-1] // factor > plan.k or meta is not None or weight is not None):
-            raise ValueError("MX expects BF16 or FP16, logical width at most K and no global scale")
-
-    @staticmethod
-    def quantize_layer(plan, x, tensors, activation):
-        return plan.quantize(x, pre_activation=activation)
-
 
     @classmethod
     def views(cls, weight, scales, packed):
@@ -217,6 +227,7 @@ class MXFP4W64(MXW64):
     rule = MXFP4
     activation_dtype = torch.uint8
 
+
 def _pack_w64(plan, b, sb, weights, scales):
     from . import _check_launch
 
@@ -229,13 +240,72 @@ def _pack_w64(plan, b, sb, weights, scales):
     return weights, scales
 
 
+class FP8Channel(LocalScales):
+    """Row-major E4M3 weights and one FP32 scale per output channel."""
+
+    id = 5
+    rule = FP8_CHANNEL
+    uses_workspace = True
+    activation_dtype = torch.float8_e4m3fn
+
+    @classmethod
+    def scale_shape(cls, plan, rows, scales):
+        return rows, cls.rule.scale_columns(plan.k)
+
+    @staticmethod
+    def views(weight, scales, packed):
+        return weight, scales
+
+    @classmethod
+    def validate(cls, b, sb, n, k):
+        s = cls.rule
+        if (k % s.k_alignment or n % s.n_alignment or b.dtype != s.weight_dtype
+                or b.shape != (n, k) or not b.is_contiguous()):
+            raise ValueError("Expected row-major FP8 weights with shape [N,K]")
+        rows, cols = s.weight_scale_shape(n, k)
+        shape = (rows, cols) if s.per_row else (cols, rows)
+        if sb.dtype != s.scale_dtype or sb.shape != shape or not sb.is_contiguous():
+            raise ValueError(f"Expected contiguous FP32 weight scales of shape {shape}")
+
+    @classmethod
+    def pack(cls, plan, b, sb):
+        raw = cls.rule.weight_scale_shape(plan.n, plan.k)
+        if sb.shape != raw:
+            raise ValueError(f"Expected FP32 weight scales of shape {raw}")
+        if not cls.rule.per_row:
+            sb = sb.T
+        b, sb = b.contiguous(), sb.contiguous()
+        cls.validate(b, sb, plan.n, plan.k)
+        return (b.clone() if b.data_ptr() % 16 else b,
+                sb.clone() if sb.data_ptr() % 16 else sb)
+
+
+class FP8Block(FP8Channel):
+    """FP32 block scales stored K-group first, then N-group."""
+
+    id = 6
+    rule = FP8_BLOCK
+
+
 PACKERS = {
+    "gemlite_fp8_channel": FP8Channel,
+    "gemlite_fp8_block": FP8Block,
     "gemlite_mxfp4_w64_k64": MXFP4W64,
     "gemlite_mxfp8_w64_k32": MXFP8W64,
     "gemlite_2d_e4m3_g16": NVFP4Linear,
     "gemlite_nvfp4_w64_lane4": NVFP4W64,
 }
 BY_ID = {packer.id: packer for packer in PACKERS.values()}
+
+
+def validate_metadata(meta):
+    """Validate the serialized format once at load, or on direct functional calls."""
+    packer = BY_ID.get(meta[12])
+    if (packer is None or not meta[0] or packer.rule.key != (meta[5], meta[1], meta[2]) or
+            meta[4] != 8 // packer.rule.weight_bits or
+            meta[6] != DType.BF16.value or meta[7] != DType.FP32.value or
+            meta[9] != packer.rule.channel_scale_mode):
+        raise ValueError("PTX requires matching dense weights, BF16 output and FP32 accumulation")
 
 
 def validate_checkpoint(meta, weights, scales, n, k):
@@ -294,7 +364,7 @@ def pack_layer(layer, source, weight, scales, zeros, bias, *, packed):
     layer.device = weights.device
     layer.elements_per_sample = plan.weight_elements_per_byte
     layer.W_group_mode = 0
-    layer.channel_scale_mode = 4
+    layer.channel_scale_mode = rule.channel_scale_mode
     layer.meta_dtype = TORCH_TO_DTYPE[weight_scales.dtype]
     layer.meta_is_channelwise = False
     layer.data_contiguous = weights.is_contiguous()

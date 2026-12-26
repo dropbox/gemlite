@@ -14,7 +14,8 @@ KEYS          = ['M_CLOSEST', 'N', 'K', 'group_size', 'elements_per_sample', 'ty
 MATMUL_TYPE   = "GEMM_SPLITK"
 
 def kernel_config_pruner(configs, nargs, **kwargs):
-    from ..core import GEMLITE_TRITON_CONFIG_CACHE
+    from ..core import _triton_config
+    cache = _triton_config(nargs["a_ptr"].device)
 
     m = nargs['M'] 
     n = nargs['N'] 
@@ -26,12 +27,12 @@ def kernel_config_pruner(configs, nargs, **kwargs):
     #Check cache
     load_scales_as_block = kwargs['load_scales_as_block']
     channel_scale_mode = kwargs.get('channel_scale_mode', 0)
-    if(MATMUL_TYPE in GEMLITE_TRITON_CONFIG_CACHE):
+    if(MATMUL_TYPE in cache):
         key = (nargs['M_CLOSEST'], n, k, g, e, t)
         if load_scales_as_block:
             key = mx_config_key(key, kwargs['input_dtype'], kwargs['use_5d_scales'], kwargs['transposed_dot_scaled'])
         signature = str(key)
-        cached = GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE].get(signature)
+        cached = cache[MATMUL_TYPE].get(signature)
         if cached is not None:
             config     = copy.deepcopy(cached)
             num_stages = config.pop('num_stages')
@@ -784,7 +785,7 @@ def gemm_splitK_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros: Tensor, s
 
     M_CLOSEST = gemm_m_bucket(M, input_dtype)
 
-    kernel_output_dtype = splitk_output_dtype(input_dtype, output_dtype, elements_per_sample)
+    kernel_output_dtype = splitk_output_dtype(input_dtype, output_dtype, elements_per_sample, W_q.device)
     output = torch.empty((M, N), device=W_q.device, dtype=kernel_output_dtype)
 
     grid = lambda META: (triton.cdiv(M, META['BLOCK_SIZE_M']) * triton.cdiv(N, META['BLOCK_SIZE_N']), META['SPLIT_K'])

@@ -1,26 +1,52 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// Plans resolved before the first measurement share a winner index.
-// Each plan keeps its own grid, tensor maps and true M.
+// A bucket selects one kernel. Every pending shape needs its own exact
+// grid and tensor maps, even if another shape wins the race to measure.
 struct DenseWarmup {
     struct Decision {
         std::mutex mutex;
-        std::atomic<int> winner{-1};
+        std::shared_ptr<const Kernel> winner;
         std::vector<std::shared_ptr<const Kernel>> kernels;
+        std::vector<std::weak_ptr<DenseWarmup>> pending;
     };
+    const KernelInfo info;
     std::shared_ptr<Decision> decision;
     std::shared_ptr<tune::Tuner> tuner;
     tune::Mode mode;
     std::vector<glptx_plan> candidates;
+    std::optional<glptx_plan> selected;
+    std::atomic<bool> ready{false};
+
+    DenseWarmup(const KernelInfo& info, std::shared_ptr<Decision> decision,
+                std::shared_ptr<tune::Tuner> tuner, tune::Mode mode)
+        : info(info), decision(std::move(decision)), tuner(std::move(tuner)), mode(mode) {}
+
+    void select(size_t index) {
+        selected.emplace(std::move(candidates[index]));
+        std::vector<glptx_plan>().swap(candidates);
+        ready.store(true, std::memory_order_release);
+    }
 
     const glptx_plan* measure(int bucket_m, const glptx_buffers& b, CUstream stream, CUdeviceptr scratch);
 };
 
 const glptx_plan* glptx_plan::resolved() const {
     if (!warmup) return this;
-    const int i = warmup->decision->winner.load(std::memory_order_acquire);
-    return i < 0 ? nullptr : &warmup->candidates[i];
+    return warmup->ready.load(std::memory_order_acquire) ? &*warmup->selected : nullptr;
+}
+
+const KernelInfo& glptx_plan::info() const {
+    return warmup ? warmup->info : static_cast<const KernelInfo&>(*kernel);
+}
+
+// Packing can precede tuning. Hold a reference through the launch even
+// if another thread finishes selection at the same time.
+std::shared_ptr<const Kernel> glptx_plan::packer() const {
+    if (const auto* plan = resolved()) return plan->kernel;
+    auto& choice = *warmup->decision;
+    std::lock_guard<std::mutex> guard(choice.mutex);
+    return choice.winner ? choice.winner : choice.kernels.front();
 }
 
 struct glptx_dispatch {
@@ -51,15 +77,26 @@ struct glptx_dispatch {
     std::unordered_map<ShapeDense, const Variant*, ShapeDenseHash> exact;
     std::shared_ptr<tune::Options> options;
     std::shared_ptr<tune::Tuner> tuner;
-    std::unordered_map<const Variant*, std::shared_ptr<const Kernel>> kernels;
 
-    std::shared_ptr<const Kernel> load_kernel(const Variant* v, ShapeDense s, bool cached_only = false) {
-        auto& kernel = kernels[v];
+    // A fixed route must stay resident for captured graphs after an owned
+    // plan is released. A measured route is pinned by its bucket decision.
+    struct CachedKernel {
+        std::weak_ptr<const Kernel> loaded;
+        std::shared_ptr<const Kernel> fixed;
+    };
+    std::unordered_map<const Variant*, CachedKernel> kernels;
+
+    std::shared_ptr<const Kernel> load_kernel(const Variant* v, ShapeDense s, bool cached_only = false,
+                                              bool candidate = false) {
+        auto& slot = kernels[v];
+        auto kernel = slot.loaded.lock();
         if (!kernel) {
             require(!cached_only, "Warm up this PTX kernel before CUDA graph capture");
             auto a = read_artifact(path, v ? &v->meta : nullptr, target, op, s.m, s.n, s.k);
             kernel = std::make_shared<Kernel>(a, ctx, op, sms);
+            slot.loaded = kernel;
         }
+        if (!candidate) slot.fixed = kernel;
         if (!v)
             require(kernel->constraints.supports(s, sms), "Incompatible direct PTX shape");
         return kernel;
@@ -73,7 +110,7 @@ struct glptx_dispatch {
     }
 
     explicit glptx_dispatch(const char* filename, const char* requested = nullptr, const char* mode = nullptr,
-                            bool retune = false)
+                            bool retune = false, bool ordered = false)
         : retune(retune), path(fs::absolute(filename)), options(std::make_shared<tune::Options>(tune::mode(mode))),
           tuner(std::make_shared<tune::Tuner>(options)) {
         CUdevice device;
@@ -107,6 +144,7 @@ struct glptx_dispatch {
         manifest = json::parse(read_file(path));
         require(manifest.at("schema") == 1, "Unknown manifest schema");
         if (manifest.value("kernel_type", "") == "activation_quant") {
+            require(!ordered, "Ordered GEMM requires a dense manifest");
             quant_dir = path.parent_path();
             select_quantizer(manifest, requested);
             require(quant_profile, "No compatible activation quantization profile");
@@ -117,6 +155,16 @@ struct glptx_dispatch {
         const auto& entries = manifest.at("variants");
         require(entries.is_array(), "Invalid PTX variants");
         weight_layout = manifest.value("weight_layout", "");
+        profile = dispatch_profile(manifest, op, device_name, target);
+        // Filter once, before indexing exact shapes, bucketing or timing a miss.
+        std::set<std::string> allowed;
+        if (ordered) {
+            require(profile && profile->contains("ordered_k"), "Missing ordered K profile for this operation");
+            profile = &profile->at("ordered_k");
+            allowed = profile->at("files").get<std::set<std::string>>();
+            require(!allowed.empty(), "Empty ordered K profile");
+        }
+        std::set<std::string> unavailable;
         for (const auto& v : entries) {
             if (v.at("target") != target || v.at("operation") != op.name) continue;
             if (weight_layout.empty()) weight_layout = v.at("layout").get<std::string>();
@@ -124,9 +172,13 @@ struct glptx_dispatch {
                 require(manifest.contains("weight_layout"), "Mixed PTX layouts require weight_layout");
                 continue;
             }
+            if (ordered && !allowed.count(v.at("file").get_ref<const std::string&>())) continue;
+            if (v.contains("shared_bytes") && launch_size(v.at("shared_bytes")) > unsigned(info.max_shared)) {
+                unavailable.insert(v.at("file").get<std::string>());
+                continue;
+            }
             variants.emplace_back(v, *op.format);
         }
-        profile = dispatch_profile(manifest, op, device_name, target);
         const auto& spec = manifest.contains("operations") ? manifest.at("operations").at(op.name) : manifest;
         if (spec.contains("activation_bundle")) {
             const auto& bundle = spec.at("activation_bundle").get_ref<const std::string&>();
@@ -150,6 +202,7 @@ struct glptx_dispatch {
             exact.reserve(exact.size() + group->size());
             for (auto it = group->begin(); it != group->end(); ++it) {
                 const auto s = parse_dense_shape(*op.format, it.key());
+                if (unavailable.count(it.value().get_ref<const std::string&>())) continue;
                 const auto* v = candidate(it.value(), s, 0);
                 require(v, "Unknown or incompatible autotuned_shapes target for " + it.key());
                 require(exact.emplace(s, v).second, "Duplicate autotuned_shapes key: " + it.key());
@@ -215,7 +268,11 @@ struct glptx_dispatch {
         auto pilot = std::find(items.begin(), items.end(), default_variant(key));
         if (pilot != items.end()) std::iter_swap(items.begin(), pilot);
         auto choice = std::make_shared<DenseWarmup::Decision>();
-        for (auto* v : items) choice->kernels.push_back(load_kernel(v, shape));
+        if (items.size() == 1) {
+            choice->winner = load_kernel(items.front(), shape);
+        } else {
+            for (auto* v : items) choice->kernels.push_back(load_kernel(v, shape, false, true));
+        }
         return choice;
     }
 
@@ -230,9 +287,9 @@ struct glptx_dispatch {
             }
         }
         auto best = full.find(key);
-        if (best != full.end()) {
-            const int i = best->second->winner.load(std::memory_order_acquire);
-            if (i >= 0) return glptx_plan(best->second->kernels[i], s, key.m);
+        if (mode == tune::Mode::Fast && best != full.end()) {
+            std::lock_guard<std::mutex> guard(best->second->mutex);
+            if (best->second->winner) return glptx_plan(best->second->winner, s, key.m);
         }
         auto& cache = mode == tune::Mode::Max ? full : fast;
         auto it = cache.find(key);
@@ -241,20 +298,23 @@ struct glptx_dispatch {
             it = cache.emplace(key, shortlist(s, key, mode)).first;
         }
         auto& choice = it->second;
-        const int i = choice->winner.load(std::memory_order_acquire);
-        if (i >= 0) return glptx_plan(choice->kernels[i], s, key.m);
-
+        std::lock_guard<std::mutex> guard(choice->mutex);
+        if (choice->winner) return glptx_plan(choice->winner, s, key.m);
         require(!cached_only, "Warm up this PTX GEMM before CUDA graph capture");
-        auto warmup = std::make_shared<DenseWarmup>();
-        warmup->tuner = tuner;
-        warmup->mode = mode;
-        warmup->decision = choice;
+        auto warmup = std::make_shared<DenseWarmup>(*choice->kernels.front(), choice, tuner, mode);
         warmup->candidates.reserve(choice->kernels.size());
-        for (const auto& kernel : choice->kernels) warmup->candidates.emplace_back(kernel, s);
-        auto plan = warmup->candidates.front();
-        plan.bucket_m = key.m;
-        plan.warmup = std::move(warmup);
-        return plan;
+        size_t workspace = 0;
+        for (const auto& kernel : choice->kernels) {
+            warmup->candidates.emplace_back(kernel, s);
+            workspace = std::max(workspace, warmup->candidates.back().scratch_bytes);
+        }
+        // An acquired plan can be released without ever being submitted.
+        // Drop its weak reference before tracking another pending handle.
+        auto& pending = choice->pending;
+        pending.erase(std::remove_if(pending.begin(), pending.end(),
+                      [](const auto& plan) { return plan.expired(); }), pending.end());
+        pending.emplace_back(warmup);
+        return glptx_plan(s, key.m, workspace, std::move(warmup));
     }
 
     // Called under mutex. Only the choice is shared across M. Tensor maps,
@@ -301,7 +361,7 @@ struct glptx_dispatch {
         std::lock_guard<std::mutex> guard(mutex);
         const auto mode = options->policy.load();
         if (auto* p = pinned.find(s, mode)) return p;
-        borrowed.push_back(make_plan(s, mode));
+        borrowed.push_back(make_plan(s, mode, false));
         pinned.add(s, mode, &borrowed.back());
         return &borrowed.back();
     }

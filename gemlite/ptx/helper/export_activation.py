@@ -485,8 +485,9 @@ setp.eq.u32 %lead, %lane, 0;
 {guard}
 mov.f32 %factor, %mult;
 @%valid ld.global.f32 %factor, [%weight];
-@%valid mul.rn.f32 %factor, %factor, %mult;
 @%valid rcp.rn.f32 %factor, %factor;
+@%valid rcp.rn.f32 %inv, %mult;
+@%valid mul.rn.f32 %factor, %factor, %inv;
 {pred}st.global.f32 [%meta], %factor;"""
     return re.sub(r"(?m)^(@%lead |)st.global.f32 \[%meta\], %mult;", store, text)
 

@@ -41,10 +41,13 @@ def save_cache() -> None:
 # --- layer helpers ----------------------------------------------------------
 
 def is_layer_skipped(prefix: str, skip_modules: Optional[Sequence[str]]) -> bool:
-    if not skip_modules:
-        return False
+    # On-the-fly quantization is for text. A custom skip list must not
+    # opt vision towers or their projections into quantization.
     components = prefix.split(".")
-    return any(m in components for m in skip_modules)
+    if any(part in ("vision", "visual") or part.startswith(("vision_", "visual_"))
+           for part in components):
+        return True
+    return any(m in components for m in (skip_modules or ()))
 
 
 def clear_layer_attrs(layer: torch.nn.Module, names: Iterable[str]) -> None:
@@ -54,7 +57,8 @@ def clear_layer_attrs(layer: torch.nn.Module, names: Iterable[str]) -> None:
 
 
 def gemlite_forward(layer, x, bias=None):
-    out = layer.gemlite_linear(x)
+    quant = getattr(layer, "gemlite_input_quant", None)
+    out = layer.gemlite_linear(x) if quant is None else quant(layer.gemlite_linear, x)
     return out if bias is None else out + bias
 
 

@@ -27,9 +27,6 @@ Contract validate(const json& h, const glptx_format& format) {
             maps.is_array() && cfg.at("use_tma") == !maps.empty(), "Invalid MX layout");
     require((scheduler.empty() || scheduler == "grid_stride" || stream || split) &&
             spec.value("persistent", false) == (scheduler == "grid_stride" || stream) &&
-            spec.at("threads").is_number_unsigned() && spec.at("threads") > 0 &&
-            spec.at("threads") <= 1024 && spec.at("threads").get<unsigned>() % 32 == 0 &&
-            spec.at("shared_bytes").is_number_unsigned() && spec.at("shared_bytes") <= INT32_MAX &&
             (panels == 1 || panels == 2) && (!tail || panels == 2) &&
             (panels == 1 || tail || tile[2] % (128 * elements_per_byte) == 0), "Invalid MX launch geometry");
 
@@ -57,14 +54,13 @@ Contract validate(const json& h, const glptx_format& format) {
         if (stream || split) {
             arg("scratch","ptr");
             c.reduction = split ? Reduction::Split : Reduction::Stream;
-            c.max_splits = spec.value("max_splits", 8u);
-            c.reduce_threads = spec.value("reduce_threads", 256u);
-            c.reduce_shared = spec.value("reduce_shared_bytes", 16384u);
-            c.fractional = stream && spec.value("fractional_workers", false);
-            require(spec.at("reduction") == "mx_reduce" && spec.at("partial_tile_bytes") == bm*bn*4 &&
-                    spec.value("panel_k", c.panel_k) == c.panel_k && c.max_splits >= 2 &&
-                    c.max_splits <= 32 && c.reduce_threads && c.reduce_threads <= 1024 &&
-                    c.reduce_threads % 32 == 0 && c.reduce_shared && c.reduce_shared <= 49152 && (!split || rule.at("min_workers_per_tile") == 2),
+            // Original MX artifacts omit some fields of the reducer ABI.
+            c.max_splits = launch_size(spec.value("max_splits", json(8u)));
+            c.reduce_threads = launch_size(spec.value("reduce_threads", json(256u)));
+            c.reduce_shared = launch_size(spec.value("reduce_shared_bytes", json(16384u)));
+            c.fractional_limit = stream && spec.value("fractional_workers", false) ? 1u : 0u;
+            require(spec.at("partial_tile_bytes") == bm*bn*4 && c.reduce_shared &&
+                    spec.value("panel_k", c.panel_k) == c.panel_k,
                     "Invalid MX reduction");
         }
     }
@@ -157,8 +153,8 @@ struct Quant {
     unsigned rows, cols, threads, elements_per_byte, decode_rows;
     bool reverse, padded_input, specialized, extended_input, decode_silu_mul;
 
-    Quant(const json& row, const json& v, unsigned)
-        : threads(v.at("threads")), elements_per_byte(row.at("abi") == activation4.abi || row.at("abi") == activation4.legacy_abi ? 2 : 1),
+    Quant(const json& row, const json& v, const DeviceInfo&)
+        : threads(launch_size(v.at("threads"))), elements_per_byte(row.at("abi") == activation4.abi || row.at("abi") == activation4.legacy_abi ? 2 : 1),
           decode_rows(v.value("decode_rows",0u)), reverse(v.value("reverse_grid",false)),
           padded_input(row.at("abi") != activation8.legacy_abi),
           specialized(row.value("specialized_transforms",false)),
@@ -172,13 +168,13 @@ struct Quant {
         // 128-row scale block. Each live scale group starts at an eight-element offset.
         require(!decode_rows || (rows == 1 && decode_rows <= 16 && !reverse),
                 "Invalid MX decode tile");
-        require(threads && threads <= 256 && threads % 32 == 0 &&
+        require(threads &&
                 rows && rows <= 128 && 128 % rows == 0 && cols && cols % 32 == 0 &&
                 uint64_t(rows)*cols == 8*threads, "Invalid MX quantization tile");
     }
-    bool supports_grid(int m, int k) const {
+    bool supports_grid(int m, int k, unsigned max_y) const {
         if (decode_rows) return unsigned(m) <= decode_rows;
-        return (reverse ? (k+cols-1)/cols : ((unsigned(m)+127)/128*128)/rows) <= 65535;
+        return (reverse ? (k+cols-1)/cols : ((unsigned(m)+127)/128*128)/rows) <= max_y;
     }
     bool supports(const ActivationKey& s) const {
         const bool gated = (s.mode & 7) >= 5;
@@ -201,7 +197,10 @@ struct Quant {
     bool can_fuse(ShapeActivationQuant, int, CUdeviceptr, CUdeviceptr) const { return false; }
     size_t output_bytes(size_t k) const { return k/elements_per_byte + k/32; }
     template<class Load>
-    void load_functions(Load load) {
+    void load_functions(Load get) {
+        auto load = [&](const char* name, int pointers, int dims) {
+            return get(name, pointers, dims, threads, 0);
+        };
         pack = load("qact",3,2);
         if (decode_rows) {
             if (decode_silu_mul) transforms[1] = load("qact_silu",3,4);
@@ -220,7 +219,6 @@ struct Quant {
         unsigned gx = (k+cols-1)/cols, gy = ((unsigned(m)+127)/128*128)/rows;
         if (decode_rows) gy = m;
         if (reverse) std::swap(gx,gy);
-        if (gy > 65535) return CUDA_ERROR_INVALID_VALUE;
         int mode = key.mode;
         void* args[] = {&a.x,&a.out,&a.scales,&m,&k,&stride,&mode};
         const bool aligned = stride == k && key.aligned;

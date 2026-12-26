@@ -2,6 +2,7 @@
 # Written by Dr. Hicham Badri @Mobius Labs GmbH - 2025
 
 from typing import Tuple
+from functools import lru_cache
 import torch
 from torch import Tensor
 import triton
@@ -10,7 +11,24 @@ from triton.language.extra import libdevice
 from .triton_kernels.utils import IS_HIP, get_closest_m, is_gated_activation, pre_activation_function, tile_mask
 from .dtypes import *
 
-GEMLITE_ENABLE_PTX_FP4_PACK = False # Enable with CUDA13+ ptxas
+GEMLITE_ENABLE_PTX_FP4_PACK = None  # Automatic until explicitly overridden.
+
+
+@lru_cache(maxsize=None)
+def _has_fp4_pack(device):
+    if torch.cuda.get_device_capability(device)[0] < 10:
+        return False
+    from triton.knobs import nvidia
+    version = getattr(getattr(nvidia, "ptxas_blackwell", None), "version", None)
+    return bool(version and int(version.split(".")[0]) >= 13)
+
+
+def _use_fp4_pack(device):
+    if GEMLITE_ENABLE_PTX_FP4_PACK is not None:
+        return GEMLITE_ENABLE_PTX_FP4_PACK
+    return not IS_HIP and _has_fp4_pack(device)
+
+
 def set_ptx_fp4_pack_flag(enabled: bool):
     global GEMLITE_ENABLE_PTX_FP4_PACK
     GEMLITE_ENABLE_PTX_FP4_PACK = enabled
@@ -23,39 +41,24 @@ def get_dtype_range(compute_dtype: torch.dtype) -> float:
         dtype_info = torch.iinfo(compute_dtype)
     return dtype_info.min, dtype_info.max
 
-NUM_SMS = torch.cuda.get_device_properties(0).multi_processor_count
-####################################################################################################################
-#MXFP4 / NVFP4 weight quantizer
-####################################################################################################################
-
-#Cache workspace for multiple gpus (less than a KB per GPU)
-fp4_values, fp4_p_vals, fp4_thresholds = [], [], []
-for g_id in range(torch.cuda.device_count()):
-    current_device = "cuda:" + str(g_id)
-
-    fp4_values.append(
-        torch.tensor(
-            [0, 0.5, 1, 1.5, 2, 3, 4, 6, -0, -0.5, -1, -1.5, -2, -3, -4, -6],
-            dtype=torch.float32,
-            device=current_device,
-        )
+def _make_fp4_tables(device):
+    """Only materialize the lookup tables on devices actually using FP4."""
+    values = torch.tensor(
+        [0., .5, 1., 1.5, 2., 3., 4., 6., -0., -.5, -1., -1.5, -2., -3., -4., -6.],
+        dtype=torch.float32, device=device,
     )
+    thresholds = torch.tensor([.25, .75, 1.25, 1.75, 2.5, 3.5, 5.], dtype=torch.float32, device=device)
+    return values, thresholds
 
-    fp4_p_vals.append(
-        torch.tensor(
-            [0, 0.5, 1, 1.5, 2, 3, 4, 6],
-            dtype=torch.float32,
-            device=current_device,
-        )
-    )
 
-    fp4_thresholds.append(
-        torch.tensor(
-            [0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0],
-            dtype=torch.float32,
-            device=current_device,
-        )
-    )  # (fp4_p_vals[:-1] + fp4_p_vals[1:]) / 2
+_cached_fp4_tables = lru_cache(maxsize=None)(_make_fp4_tables)
+
+
+def _fp4_tables(device):
+    # Let Dynamo lift constants into the graph without caching a fake tensor.
+    if torch.compiler.is_compiling():
+        return _make_fp4_tables(device)
+    return _cached_fp4_tables(device)
 
 
 class WeightQuantizerMXFP:
@@ -64,20 +67,16 @@ class WeightQuantizerMXFP:
         self.device        = device
 
     def round_to_closest_fp4(self, tensor):
-        device_index = tensor.device.index
-        out = fp4_p_vals[device_index][
-            torch.searchsorted(
-                fp4_thresholds[device_index].to(tensor.dtype), tensor.abs()
-            )
-        ].to(tensor.dtype)
+        values, thresholds = _fp4_tables(tensor.device)
+        out = values[:8][torch.searchsorted(thresholds.to(tensor.dtype), tensor.abs())].to(tensor.dtype)
         out *= tensor.sign()
         return out
 
     def to_index(self, W_q):
         assert W_q.is_floating_point(), "Input should be floating point fp4 values."
-        device_index = W_q.device.index
+        values, _ = _fp4_tables(W_q.device)
         return (
-            (W_q.view(-1, 1) == fp4_values[device_index].to(W_q.dtype).view(1, -1))
+            (W_q.view(-1, 1) == values.to(W_q.dtype).view(1, -1))
             .to(torch.uint8)
             .argmax(dim=1)
             .to(torch.uint8)
@@ -206,8 +205,8 @@ class WeightQuantizerMXFP:
 
     def dequantize(self, W_q, scales, shape = None, dtype = None, meta_scales = None):
         if(W_q.dtype == torch.uint8): #from indices
-            device_index = W_q.device.index
-            W_q = fp4_values[device_index][W_q.int()]
+            values, _ = _fp4_tables(W_q.device)
+            W_q = values[W_q.int()]
 
         group_size = W_q.numel() // scales.numel()
         out = (W_q.view([-1, group_size]).float() * scales.reshape(-1, 1).float())
@@ -355,7 +354,8 @@ def scale_activations_per_token_triton(
     scales = torch.empty((m, 1), dtype=torch.float32 if fp32_scale else tensor.dtype, device=tensor.device)
     y = torch.empty((*tensor.shape[:-1], out_k), dtype=w_dtype, device=tensor.device)
     if m:
-        grid = lambda meta: (min(NUM_SMS, triton.cdiv(m, meta['BLOCK_SIZE_M'])),)
+        sms = torch.cuda.get_device_properties(x.device).multi_processor_count
+        grid = lambda meta: (min(sms, triton.cdiv(m, meta['BLOCK_SIZE_M'])),)
         scale_activations_per_token_triton_kernel[grid](
             x, scales, y, m, k, get_closest_m(m),
             x.stride(0), x.stride(1), scales.stride(0),
@@ -776,7 +776,7 @@ def scale_activations_mxfp4_triton(
     if m:
         scale_activations_mxfp4_triton_kernel[_activation_grid(padded, k)](
             x, out, scales, m, padded, k, get_closest_m(m), tensor.shape[-1],
-            pre_activation, GEMLITE_ENABLE_PTX_FP4_PACK,
+            pre_activation, _use_fp4_pack(x.device),
         )
     return out, scales
 
@@ -815,7 +815,7 @@ def scale_activations_nvfp4_triton(
                           num_warps=8 if wide else 4, num_stages=1)
         kernel[grid](
             x, out, scales, meta_scale, amax, counter, state, m, padded, k,
-            get_closest_m(m), tensor.shape[-1], pre_activation, GEMLITE_ENABLE_PTX_FP4_PACK, dynamic, **launch,
+            get_closest_m(m), tensor.shape[-1], pre_activation, _use_fp4_pack(x.device), dynamic, **launch,
         )
     return out, scales, meta_scale
 
