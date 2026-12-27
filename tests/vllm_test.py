@@ -231,6 +231,33 @@ def test_mxfp8_packed_weights(monkeypatch, tmp_path):
         torch.testing.assert_close(actual.float(), expected.expand(m, -1))
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0),
+    reason="Requires an SM120 GPU",
+)
+@pytest.mark.parametrize("ordered", [False, True])
+def test_compiled_ptx_gemm_output(ordered):
+    from gemlite.ptx.packing import FP8_CHANNEL
+    from gemlite.vllm.input_quant import _gemm, _gemm_out
+
+    # Exercise both the native and DFlash paths with a symbolic row count.
+    n, k = 256, 512
+    b = torch.ones((n, k), device="cuda").to(torch.float8_e4m3fn)
+    sb = torch.ones((n, 1), device="cuda")
+    compiled = torch.compile(_gemm, fullgraph=True, dynamic=True)
+    for m in (8, 37):
+        a = b[:m].clone()
+        sa = torch.arange(1, m + 1, dtype=torch.float32, device="cuda").view(m, 1)
+        args = (a, b, sa, sb, None, FP8_CHANNEL.bundle, n, k, False, ordered)
+        expected = (sa * k).bfloat16().expand(m, n)
+        out = torch.full((m, n), torch.nan, dtype=torch.bfloat16, device="cuda")
+        assert _gemm_out(out, *args) is None
+        assert torch.equal(out, expected)
+        assert torch.equal(compiled(*args), expected)
+        with pytest.raises(ValueError, match="separate storage"):
+            _gemm_out(a.view(torch.bfloat16), *args)
+
+
 @pytest.mark.parametrize("scales,widths,expected", [
     ([2.0], [4], [2.0, 2.0, 2.0, 2.0]),
     ([1.0, 2.0, 3.0, 4.0], [4], [1.0, 2.0, 3.0, 4.0]),
@@ -273,16 +300,24 @@ def test_mx_rejects_nvfp4_scale_format():
         _mx_scales(layer)
 
 
-@pytest.mark.parametrize("enable,fuse,expected", [
-    (None, None, False),
-    ("0", "1", False),
-    ("1", None, True),
-    ("1", "0", False),
-    ("1", "1", True),
+@pytest.mark.parametrize("enable,act,norm,expected", [
+    (None, None, None, ()),
+    ("0", "1", "1", ()),
+    ("1", None, None, ("act", "norm")),
+    ("1", "0", None, ("norm",)),
+    ("1", "1", "0", ("act",)),
+    ("1", "0", "0", ()),
+    ("1", "0", "1", ("norm",)),
 ])
-def test_activation_quantization_flag(monkeypatch, enable, fuse, expected):
+def test_activation_quantization_flag(monkeypatch, enable, act, norm, expected):
     from vllm.model_executor.model_loader import utils
+    from gemlite.vllm import fusion
 
+    calls = []
+    monkeypatch.setattr(fusion, "get_backend", lambda: "ptx")
+    monkeypatch.setattr(fusion, "fuse_activation_quantization", lambda model: calls.append("act"))
+    monkeypatch.setattr(fusion, "fuse_rmsnorm_quantization", lambda model: calls.append("norm"))
+    monkeypatch.delenv("VLLM_GEMLITE_USE_VLLM_QUANT", raising=False)
     # Exercise the real enable path without changing vLLM's global registries.
     monkeypatch.setattr(backend, "_APPLIED", False)
     monkeypatch.setattr(backend, "_ENABLED", set())
@@ -298,7 +333,8 @@ def test_activation_quantization_flag(monkeypatch, enable, fuse, expected):
     monkeypatch.setattr(utils, "finalize_model_weights", original)
     monkeypatch.delenv("VLLM_GEMLITE_ENABLE_LIST", raising=False)
     monkeypatch.delenv("VLLM_GEMLITE_ONTHEFLY_QUANT", raising=False)
-    for key, value in (("VLLM_GEMLITE_ENABLE", enable), ("VLLM_GEMLITE_FUSE_ACT_QUANT", fuse)):
+    for key, value in (("VLLM_GEMLITE_ENABLE", enable), ("VLLM_GEMLITE_FUSE_ACT_QUANT", act),
+                       ("VLLM_GEMLITE_FUSE_RMSNORM_QUANT", norm)):
         if value is None:
             monkeypatch.delenv(key, raising=False)
         else:
@@ -306,12 +342,14 @@ def test_activation_quantization_flag(monkeypatch, enable, fuse, expected):
     backend.patch_vllm()
     backend.patch_vllm()
     assert bool(backend._ENABLED) == (enable == "1")
-    assert (utils.finalize_model_weights is not original) == expected
+    assert (utils.finalize_model_weights is not original) == bool(expected)
+    utils.finalize_model_weights(None)
+    assert tuple(calls) == expected
 
     # Explicit enablement also works after an initially disabled plugin registered.
     backend.enable_gemlite(["A8W8_MXFP_DYNAMIC"])
     installed = utils.finalize_model_weights
-    assert (installed is not original) == (fuse != "0")
+    assert (installed is not original) == (act != "0" or norm != "0")
     backend.enable_gemlite(["A8W8_FP8_DYNAMIC"])
     assert utils.finalize_model_weights is installed
 

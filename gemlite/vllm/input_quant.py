@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Let vLLM own input quantization and its fusion passes for PTX linears."""
+"""Consume native RMSNorm outputs or vLLM-quantized inputs in PTX linears."""
 from typing import Optional
 
 import torch
@@ -17,15 +17,17 @@ from gemlite.ptx.rmsnorm import RMSNORM_FORMATS
 from gemlite.ptx.packing import BY_ID, FP8_BLOCK, FP8_CHANNEL, MXFP4, MXFP8, NVFP4
 
 
-@torch.library.custom_op("gemlite::ptx_gemm", mutates_args=())
-def _gemm(a: Tensor, b: Tensor, sa: Tensor, sb: Tensor, alpha: Optional[Tensor],
-          source: str, n: int, k: int, swizzled: bool, ordered: bool) -> Tensor:
-    """Keep the quantizer visible to vLLM. Scale layout conversion is timed with GEMM."""
+@torch.library.custom_op("gemlite::ptx_gemm_out", mutates_args=("out",))
+def _gemm_out(out: Tensor, a: Tensor, b: Tensor, sa: Tensor, sb: Tensor, alpha: Optional[Tensor],
+              source: str, n: int, k: int, swizzled: bool, ordered: bool) -> None:
+    """Write the prequantized GEMM directly into the caller's BF16 output."""
     if not ordered and not swizzled:
         from gemlite.ptx.linear import prequantized
-        return prequantized(source, n, k, a, b, sa, sb, alpha)
+        prequantized(source, n, k, a, b, sa, sb, alpha, out=out)
+        return
     m = a.size(0)
-    plan = ptx._cached_plan(source, m, n, k, a.device, ordered=ordered)
+    large = m * max(n, k) >= 2**31
+    plan = ptx._cached_plan(source, None if large else m, n, k, a.device, ordered=ordered)
     rule = plan.packer.rule
     if rule is NVFP4 and swizzled:
         # vLLM CUTLASS scale tiles are [M/128, groups/4, 32, 4, 4].
@@ -35,14 +37,20 @@ def _gemm(a: Tensor, b: Tensor, sa: Tensor, sb: Tensor, alpha: Optional[Tensor],
         # W64 scales are K-group first, then lane-ordered rows.
         sa = sa.view(torch.uint8).view(-1, (k + 127) // 128, 2, 16, 4, 4)
         sa = sa.permute(1, 5, 0, 3, 2, 4).contiguous().view(-1, (m + 127) // 128 * 128)[:k // 32]
-    elif rule is not NVFP4:
+    elif rule is not NVFP4 and not large:
         sa = sa.contiguous().view(plan._scale_shape())
-    return plan(a, b, sa, sb, alpha)
+    if large:
+        ptx._large_linear(source, a, (b, sb), None, n, k, ordered=ordered, scales=sa, alpha=alpha, out=out)
+    else:
+        plan(a, b, sa, sb, alpha, out=out)
 
 
-@_gemm.register_fake
-def _fake(a, b, sa, sb, alpha, source, n, k, swizzled, ordered):
-    return a.new_empty((a.size(0), n), dtype=torch.bfloat16)
+def _gemm(a, b, sa, sb, alpha, source, n, k, swizzled, ordered):
+    # Expose the allocation to Inductor, as vLLM does for CUTLASS. This affects
+    # how it tiles consumers of the QKV buffer, including rotary embeddings.
+    out = a.new_empty((a.size(0), n), dtype=torch.bfloat16)
+    _gemm_out(out, a, b, sa, sb, alpha, source, n, k, swizzled, ordered)
+    return out
 
 
 class NormalizedInput(torch.nn.Module):
@@ -64,9 +72,11 @@ class NormalizedInput(torch.nn.Module):
         _, n, k = gl._ptx_meta
         a = qa.data.view(-1, qa.data.size(-1))
         if torch.compiler.is_compiling():
-            y = _gemm(a, gl.W_q, qa.scale, gl.scales, gl.alpha, self.source, n, k, swizzled=False, ordered=False)
+            y = _gemm(a, gl.W_q, qa.scale, gl.scales, gl.alpha, self.source, n, k,
+                      swizzled=False, ordered=gl._ptx_ordered)
         else:
-            y = self._submit(self.source, n, k, a, gl.W_q, qa.scale, gl.scales, gl.alpha)
+            y = self._submit(self.source, n, k, a, gl.W_q, qa.scale, gl.scales, gl.alpha,
+                             ordered=gl._ptx_ordered)
         return y.view(*qa.orig_shape[:-1], n)
 
 

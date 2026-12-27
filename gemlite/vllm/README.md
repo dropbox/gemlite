@@ -190,15 +190,15 @@ select it via `VLLM_GEMLITE_ONTHEFLY_QUANT`.
 | `GEMLITE_PTX_MANIFEST` | (unset) | Override a single format with a trusted absolute manifest path readable by all workers. Each worker selects its architecture and device group independently. |
 | `VLLM_GEMLITE_ENABLE`         | `0`       | Set to `"1"` to route pre-quantized checkpoints through gemlite. Required for `vllm serve` (both plugin and bootstrap paths). |
 | `VLLM_GEMLITE_FUSE_ACT_QUANT` | `1` | Fuse eligible MLP activations into GemLite quantization. Setting this to `0` leaves the activation separate. |
-| `VLLM_GEMLITE_FUSE_RMSNORM_QUANT` | `0` | Set to `1` for native RMSNorm → quantization on eligible Glimmer and Gemma 4 decoder inputs. Supports PTX FP8 channel and block, MXFP8, MXFP4 and calibrated NVFP4. All readers of a shared input must agree on the layout and any calibration. Gemma 4 reuses the post-attention norm buffer for the updated residual. Glimmer adds residuals outside these two norms. DFlash keeps RMSNorm in the vLLM graph for formats with ordered GEMMs, even when native PTX input quantization is requested. |
-| `VLLM_GEMLITE_USE_VLLM_QUANT` | `auto` | With DFlash, use vLLM quantization and ordered PTX GEMMs for calibrated NVFP4, MXFP8 and FP8 channel or block. Set `1` to request that path explicitly, or `0` for native PTX quantization. DFlash keeps ordered GEMMs in both cases. vLLM quantization takes precedence over the two native fusion flags. |
+| `VLLM_GEMLITE_FUSE_RMSNORM_QUANT` | `1` | Fuse RMSNorm and input quantization on compatible Glimmer and Gemma 4 decoder projections, including when DFlash is enabled. Supports PTX FP8 channel and block, MXFP8, MXFP4 and calibrated NVFP4. Set `0` to disable fusion. |
+| `VLLM_GEMLITE_USE_VLLM_QUANT` | `auto` | DFlash uses vLLM input quantization for remaining supported projections and keeps ordered PTX GEMMs. Set `1` to give vLLM all input quantization, overriding native fusion, or `0` for native PTX quantization. |
 | `VLLM_GEMLITE_ENABLE_LIST`    | (unset)   | Comma-separated subset of `SUPPORTED` scheme names.  |
 | `VLLM_GEMLITE_ONTHEFLY_QUANT` | (unset)   | Preset name — enables on-the-fly quantization (fp16/bf16 checkpoints only). |
 | `VLLM_GEMLITE_SKIP_MODULES`   | `lm_head,visual,vision` | Comma-separated module names to leave unquantized (on-the-fly only). |
 
 ## Notes
 
-- **DFlash** uses vLLM for RMSNorm and input quantization, with ordered PTX GEMMs. This keeps the K reduction order fixed even on tuning misses. Other backends can choose different reductions, so compare generated tokens and draft acceptance on the same prompts. See the [serving benchmarks](../ptx/kernels/sm_120a/README.md#vllm-benchmarks).
+- **DFlash** keeps the GEMM reduction order fixed even when a kernel consumes fused RMSNorm output. In the Glimmer DFlash2 assistant, a grouped convolution consumes the normalized BF16 activations before projection, so those norms stay separate. See the [serving benchmarks](../ptx/kernels/sm_120a/README.md#vllm-benchmarks).
 
 - **PTX devices** — Each worker checks its exact CUDA device name against the [architecture manifest](../ptx/kernels/sm_120a/manifest.json). Supported devices without precomputed entries measure their own choices during warmup. The recorded SM count and driver version do not gate device support.
 - **PTX warmup** — warm up GEMM and activation quantization for each graph size before capture. A first measurement during capture raises a warmup error. On vLLM versions with `VLLM_CUDAGRAPH_WARMUP_ONCE_PER_REGIME`, leave it at `0` so each size gets an eager pass. Each tuning pass uses one temporary PyTorch allocation sized to the device's L2 cache. An exact manifest winner skips timing.

@@ -365,6 +365,12 @@ _ACTIVATION = {name: i for i, name in enumerate((
 ))}
 
 
+def _check_output_storage(out, *inputs):
+    storage = out.untyped_storage().data_ptr()
+    if any(t is not None and t.untyped_storage().data_ptr() == storage for t in inputs):
+        raise ValueError("PTX output must have separate storage")
+
+
 class Plan:
     def __init__(self, path, m, n, k, device, *, retune=False, ordered=False):
         self.lib = _driver()
@@ -517,9 +523,8 @@ class Plan:
         """Launch with weights already in the layout selected by this plan."""
         if out is None:
             out = torch.empty((self.m, self.n), device=self.device, dtype=self.output_dtype)
-        elif any(t is not None and t.untyped_storage().data_ptr() == out.untyped_storage().data_ptr()
-                 for t in (a, b, sa, sb, alpha)):
-            raise ValueError("PTX output must have separate storage")
+        else:
+            _check_output_storage(out, a, b, sa, sb, alpha)
         buffers = self.buffers((a, b, sa, sb, alpha, out))
         with torch.cuda.device(self.device):
             stream = torch.cuda.current_stream()
@@ -565,17 +570,38 @@ def load(path, m, n, k, *, device=None, retune=False, ordered=False):
     return _cached_plan(os.path.abspath(path), m, n, k, device, ordered=ordered)
 
 
-def _large_linear(path, x, weights, bias, n, k, *, ordered=False):
+def _row_chunk(n, k):
+    """Largest power of two that keeps input and output offsets in signed int32."""
     limit = (2**31 - 1) // max(n, k)
-    chunk = 1 << (limit.bit_length() - 1)
+    return 1 << (limit.bit_length() - 1)
+
+
+def _large_linear(path, x, weights, bias, n, k, *, ordered=False, scales=None, alpha=None, out=None):
+    """Split rows for int32 indexing, retaining existing quantization when supplied."""
+    chunk = _row_chunk(n, k)
     flat = x.view(-1, x.shape[-1])
-    y = x.new_empty((flat.size(0), n), dtype=torch.bfloat16)
+    if out is None:
+        out = x.new_empty((flat.size(0), n), dtype=torch.bfloat16)
+    elif out.shape != (flat.size(0), n):
+        raise ValueError("Invalid PTX output shape for chunked GEMM")
     b, sb = weights
     for start in range(0, flat.size(0), chunk):
         part = flat[start:start+chunk]
         plan = _cached_plan(path, part.size(0), n, k, x.device, ordered=ordered)
-        a, sa, _ = plan.quantize(part)
-        plan(a, b, sa, sb, out=y[start:start+chunk])
+        if scales is None:
+            a, sa, _ = plan.quantize(part)
+        else:
+            a = part
+            if plan.packer.rule in (MXFP4, MXFP8):
+                # The second axis stores lane-ordered panels of activation scales.
+                if chunk % plan.scale_row_multiple:
+                    raise ValueError("PTX row chunk cannot hold a complete MX scale panel")
+                offset = start * plan.activation_elements_per_byte
+                sa = scales[:, offset:offset + plan._scale_shape()[1]].contiguous()
+            else:
+                sa = scales[start:start + len(part)].contiguous()
+                sa = sa.view(plan._scale_shape(sa))
+        plan(a, b, sa, sb, alpha, out=out[start:start+chunk])
     if bias is not None:
-        y.add_(bias)
-    return y.view(*x.shape[:-1], n)
+        out.add_(bias)
+    return out.view(*x.shape[:-1], n)

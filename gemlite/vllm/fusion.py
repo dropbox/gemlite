@@ -12,7 +12,7 @@ from torch import nn
 from vllm.model_executor.layers import activation
 from vllm.model_executor.layers.linear import RowParallelLinear
 
-from gemlite.core import GemLiteLinearTriton, supports_pre_activation
+from gemlite.core import GemLiteLinearTriton, get_backend, supports_pre_activation
 from gemlite.triton_kernels.utils import is_gated_activation
 
 logger = logging.getLogger(__name__)
@@ -147,12 +147,9 @@ def fuse_rmsnorm_quantization(model):
     )
     from gemlite.ptx.packing import BY_ID, NVFP4
     from gemlite.ptx.rmsnorm import MAX_K, RMSNORM_FORMATS
-    from .input_quant import NormalizedInput
-
-    kept_norm = False
+    from .input_quant import InputQuant, NormalizedInput
 
     def bind(owner, attr, consumers):
-        nonlocal kept_norm
         norm = getattr(owner, attr, None)
         if type(norm) not in (GemmaRMSNorm, RMSNorm) or norm.weight.dtype != torch.bfloat16:
             return False
@@ -164,15 +161,13 @@ def fuse_rmsnorm_quantization(model):
             if type(layer) not in (ColumnParallelLinear, MergedColumnParallelLinear,
                                    QKVParallelLinear, ReplicatedLinear):
                 return False
-            if getattr(layer, "gemlite_input_quant", None) is not None:
+            # DFlash may have installed our generic quantizer at weight load.
+            # Only replace it when every consumer can use this RMSNorm output.
+            current = getattr(layer, "gemlite_input_quant", None)
+            if current is not None and type(current) is not InputQuant:
                 return False
             gl = getattr(layer, "gemlite_linear", None)
             if not getattr(gl, "_ptx_meta", ()):
-                return False
-            # vLLM can keep the preceding add in FP32 through normalization.
-            # Materializing BF16 here changes DFlash target and draft states.
-            if gl._ptx_ordered:
-                kept_norm = True
                 return False
             layout, _, k = gl._ptx_meta
             rule = BY_ID[layout].rule
@@ -194,6 +189,8 @@ def fuse_rmsnorm_quantization(model):
             # Only the paired RMSNorm emits GemLite's native scale layout.
             # Do not advertise it as a general vLLM producer capability.
             layer.gemlite_input_quant = quant
+            layer.requires_unquantized_input = True
+            layer._input_quant_key = None
         return True
 
     count = 0
@@ -210,12 +207,15 @@ def fuse_rmsnorm_quantization(model):
             readers.append(attn.output_gate_proj)
         count += bind(layer, "input_layernorm", readers)
         count += bind(layer, "pre_feedforward_layernorm", [layer.mlp.gate_up_proj])
-    if kept_norm:
-        logger.warning("Keeping vLLM RMSNorm for DFlash with ordered PTX GEMMs")
     if count:
         logger.warning("GemLite fused %d RMSNorm layers with PTX quantization", count)
     return count
 
+
+def rmsnorm_fusion_enabled():
+    return (get_backend() == "ptx"
+            and os.getenv("VLLM_GEMLITE_FUSE_RMSNORM_QUANT", "1") == "1"
+            and os.getenv("VLLM_GEMLITE_USE_VLLM_QUANT") != "1")
 
 
 def install_activation_fusion():
@@ -230,8 +230,7 @@ def install_activation_fusion():
         result = original(model, *args, **kwargs)
         if os.getenv("VLLM_GEMLITE_FUSE_ACT_QUANT", "1") == "1":
             fuse_activation_quantization(model)
-        if (os.getenv("VLLM_GEMLITE_FUSE_RMSNORM_QUANT") == "1"
-                and os.getenv("VLLM_GEMLITE_USE_VLLM_QUANT") != "1"):
+        if rmsnorm_fusion_enabled():
             fuse_rmsnorm_quantization(model)
         return result
 

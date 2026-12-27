@@ -57,27 +57,32 @@ def _layout(t):
     return t.device, t.dtype, t.shape, t.stride()
 
 
-def prequantized(source, n, k, a, b, sa, sb, alpha):
+def prequantized(source, n, k, a, b, sa, sb, alpha, *, ordered=False, out=None):
     """Launch a GEMM with native activation scales, without opening a quantizer."""
     if not a.is_cuda:
         raise ValueError("Prequantized activations must be on CUDA")
     index = a.get_device()
     if index != _get_device():
         with torch.cuda.device(index):
-            return prequantized(source, n, k, a, b, sa, sb, alpha)
+            return prequantized(source, n, k, a, b, sa, sb, alpha, ordered=ordered, out=out)
 
     m = a.size(0)
+    if m * max(n, k) >= 2**31:
+        return _large_linear(source, a, (b, sb), None, n, k, ordered=ordered, scales=sa, alpha=alpha, out=out)
     plans = ptx._PLAN_CACHE
     # Distinguish GEMM-only workspace from the fused quantize + GEMM slab.
-    key = source, index, m, n, k, "gemm"
+    key = source, index, m, n, k, "gemm", ordered
     hit = plans.get(key)
     # The cache owns no operands. Validate a change of layout, but always
     # submit the current addresses, including replacements and storage offsets.
-    layout = (_layout(a), _layout(b), _layout(sa), _layout(sb),
+    if out is None:
+        out = a.new_empty((m, n), dtype=torch.bfloat16)
+    else:
+        ptx._check_output_storage(out, a, b, sa, sb, alpha)
+    layout = (_layout(a), _layout(b), _layout(sa), _layout(sb), _layout(out),
               None if alpha is None else (alpha.device, alpha.dtype, alpha.numel()))
-    out = a.new_empty((m, n), dtype=torch.bfloat16)
     if hit is None:
-        plan = ptx.Plan(source, m, n, k, a.device)
+        plan = ptx.Plan(source, m, n, k, a.device, ordered=ordered)
         size = plan.workspace_bytes
         previous = None
     else:
