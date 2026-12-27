@@ -23,6 +23,7 @@ E4M3 matmul with weights packed in 64-channel panels and FP32 accumulation. Each
 | [gemm_8x32x64.ptx](gemm_8x32x64.ptx) | One warp pipelines two 16-channel fragments with `cp.async` | — |
 | [gemm_16x32x64.ptx](gemm_16x32x64.ptx) | One warp, `cp.async`, weight reuse across two 8-row fragments | — |
 | [gemm_16x64x64.ptx](gemm_16x64x64.ptx) | Two warps stage adjacent 32-channel panels independently | — |
+| [gemm_16x64x128.ptx](gemm_16x64x128.ptx) | 5-stage TMA, one producer warp streams weights and scales to two compute warps | `K % 128 = 0` |
 | [gemm_32x64x64.ptx](gemm_32x64x64.ptx) | Two warps share a 64-channel panel and load scale pairs | — |
 | [gemm_32x128x128.ptx](gemm_32x128x128.ptx) | 3-stage TMA, one producer feeds 4 compute warps, K32 tails | — |
 | [gemm_64x64x64.ptx](gemm_64x64x64.ptx) | 5-stage TMA, one producer warp feeds 2 compute warps | `K % 64 = 0` |
