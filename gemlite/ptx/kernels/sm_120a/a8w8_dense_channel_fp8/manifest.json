@@ -337,7 +337,7 @@
         "pointer_alignment": 16
       },
       "shared_bytes": 91136,
-      "body_sha256": "64d89fcf2834c6399a615f98c9badd9b4c28eed23ed689d838d358b54e8462bf",
+      "body_sha256": "c716b2fcf1f3ef2b3da2de779f874773842b71a516366d4565f2a32ce9a9797b",
       "file": "gemm_128x256x64.ptx",
       "scheduler": "grid_stride",
       "validated_shapes": [
@@ -1483,7 +1483,7 @@
       "layout": "gemlite_fp8_channel",
       "operation": "dense_fp8_channel_bf16",
       "constraints": {"fixed_nk":null,"m_tail":true,"n_tail":true,"mnk_multiple":[128,256,32],"index_bits":32,"pointer_alignment":16},
-      "body_sha256": "28fc045118c7ba648b11974d41b9f3d9bcbdb2b0c500ee383cc496f685d171c6",
+      "body_sha256": "ca70b7f01c6221f6e56d5bfa86586cb8c05d2f9de20d49ca378b89b0081f83bf",
       "shared_bytes": 91136,
       "scheduler": "grid_stride",
       "id": "gemm_128x256x64_v2"

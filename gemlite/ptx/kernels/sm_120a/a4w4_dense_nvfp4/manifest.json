@@ -106,7 +106,7 @@
       "operation": "dense_nvfp4_bf16",
       "constraints": {"fixed_nk":null,"index_bits":32,"m_tail":true,"mnk_multiple":[16,32,128],"pointer_alignment":16},
       "shared_bytes": 24576,
-      "body_sha256": "bed7469717ade0bf29d4096c3892b6cb4aa8fb81dadc76841362c7aec8794a03",
+      "body_sha256": "2e180d103f1f8d4157144c733abcea91c1ccf4f59596e6a74e083191ed20e237",
       "validated_shapes": [
         [4,5376,43008], [9,6656,39936], [12,6656,39936], [13,6656,39936], [14,6656,39936], [15,6656,39936],
         [16,6656,39936], [17,19968,6656], [19,19968,6656], [21,19968,6656], [23,19968,6656], [24,19968,6656],
@@ -133,7 +133,7 @@
       "operation": "dense_nvfp4_bf16",
       "constraints": {"fixed_nk":null,"index_bits":32,"m_tail":true,"mnk_multiple":[32,32,128],"pointer_alignment":16},
       "shared_bytes": 32768,
-      "body_sha256": "8a329294daf9a4b8fb0252fbce2600941681524f31d3c3bdf64b5c7e33545dee",
+      "body_sha256": "155aa4bf41b80b152969d564e5013f95050a8a228b1df69e04afa26e4408dbde",
       "validated_shapes": [
         [33,6656,4608], [35,6656,4608], [39,6656,4608], [41,6656,4608], [45,6656,4608], [48,6656,4608],
         [49,6656,4608], [53,6656,4608], [56,6656,4608], [57,6656,4608], [61,6656,4608], [63,6656,4608],
@@ -203,7 +203,7 @@
       "operation": "dense_nvfp4_bf16",
       "constraints": {"fixed_nk":null,"index_bits":32,"m_tail":true,"mnk_multiple":[128,256,128],"pointer_alignment":16},
       "shared_bytes": 101376,
-      "body_sha256": "9ff9f0e51df437021101114f67ae1b161cf6baefaaeacfe3f944b344e0fbf250",
+      "body_sha256": "a222f6bf70e51e8429671334b88d90969c9030597098f2408c6569dc7c384e5d",
       "validated_shapes": [
         [160,6656,39936], [192,6656,39936], [256,6656,39936], [257,6656,39936], [768,6656,4608], [1024,4096,28672],
         [1024,5376,43008], [1024,6656,4096], [1024,6656,39936], [1536,19968,6656], [2048,4096,28672], [2048,5376,8192],
@@ -220,7 +220,7 @@
       "operation": "dense_nvfp4_bf16",
       "constraints": {"fixed_nk":null,"index_bits":32,"m_tail":true,"mnk_multiple":[128,256,128],"pointer_alignment":16},
       "shared_bytes": 101376,
-      "body_sha256": "0f165f552ee491c1d79456bec3473248428c73528a33192dde25c2f06e09552a",
+      "body_sha256": "f964b60e48adc1ae86417c292e1c65bafc060bcceef5a8bde0ccaccec845dd21",
       "validated_shapes": [
         [512,19968,6656], [768,19968,6656], [1024,6656,4608], [1024,8192,5376], [1024,14336,4096], [1024,21504,5376],
         [4096,4096,1024], [4096,5376,8192], [4096,6656,4096], [4096,8192,5376], [4096,21504,5376], [6144,6656,4608],

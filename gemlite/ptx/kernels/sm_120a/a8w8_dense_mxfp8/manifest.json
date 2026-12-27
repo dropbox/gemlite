@@ -430,7 +430,7 @@
         [16384, 19968, 6656]
       ],
       "shared_bytes": 101376,
-      "body_sha256": "7a433f230fa5d6114f0231902e6b10f5c55d952ad27573530ca93095bbc7d65f",
+      "body_sha256": "033af05ac4471a3f751f821be63734e3e58464c2f8a21c7fe8a51386c5bd6b2f",
       "scheduler": "grid_stride"
     },
     {
@@ -553,7 +553,7 @@
         [128, 8192, 8192]
       ],
       "shared_bytes": 24576,
-      "body_sha256": "c66675f06a3fc21ca4f61378e9be2e3a2b4ee6e73a2db56301886484df79ce78"
+      "body_sha256": "267ae5b9210494184b9848cc44591077f90a34e47ba9283d18234631c0876c12"
     },
     {
       "id": "gemm_32x64x64",
