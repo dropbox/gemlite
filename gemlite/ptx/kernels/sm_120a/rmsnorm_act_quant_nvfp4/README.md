@@ -8,9 +8,15 @@ Packed E2M1 pairs and one E4M3 scale per 16 values. Use the positive FP32 checkp
 
 Standard RMSNorm uses `y = BF16(BF16(h) × weight)`. Unit offset uses `y = BF16(h × (1 + weight))`. Without a residual, `z = x`. With a residual the kernel also returns `BF16(z)`.
 
+## Tensor layout
+
+- `X` and the optional residual are BF16 `[..., K]`. The BF16 norm weight `[K]` is shared by all `M` rows.
+- `q` is row-major `uint8 [..., K/2]`. Each byte holds two E2M1 values, even K index in the low nibble.
+- `s` is row-major E4M3 `[M, K/16]` with no extra rows. `g` is a single FP32 multiplier.
+
 ## Constraints
 
-- Contiguous BF16 X and optional residual `[..., K]`, BF16 weight `[K]`, positive ε, 16-byte aligned.
+- Use contiguous, 16-byte aligned tensors and positive ε.
 - `K % 256 = 0`, `0 < K ≤ 32768`, fewer than 2³¹ input elements.
 
 ## PTX files

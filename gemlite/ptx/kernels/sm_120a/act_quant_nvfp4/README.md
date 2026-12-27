@@ -8,10 +8,16 @@ Pack two E2M1 values per byte for [A4W4 NVFP4](../a4w4_dense_nvfp4/README.md). F
 
 Use the calibrated multiplier `a` or compute `a = 2688 / max(amax(X), 1e-6)` dynamically.
 
+## Tensor layout
+
+- Input is row-major `[M, L]` or `[M, 2L]` for gating (gate then up). `K` is `L` after padding.
+- `Q` is row-major `uint8 [M, K/2]`. Each byte holds two E2M1 values, even K index in the low nibble.
+- `s` is row-major E4M3 `[round_up(M, 16), K/16]`. Only the scale buffer rounds up the row count. `a` is a single FP32 multiplier.
+
 ## Constraints
 
 - BF16 or FP16. SiLU, GELU and tanh-GELU support gating. Squared ReLU runs ungated.
-- The quantizer accepts `K % 16 = 0`. NVFP4 matmul uses `K % 256 = 0` after zero-padding. Gated input stores gate then up in each row.
+- The quantizer accepts `K % 16 = 0`. NVFP4 matmul uses `K % 256 = 0` after zero-padding.
 - Single-block dynamic quantization needs unpadded, 16-byte aligned input. Limit `M × K ≤ 32768` for plain or SiLU-mul, `8192` otherwise.
 
 ## PTX files

@@ -6,6 +6,20 @@ E2M1 matmul with weights packed in 64-channel panels and FP32 accumulation. Each
 
 `Y[m,n] = BF16(Σ_g (sA[m,g] × sW[n,g] × dot(A[m,g], W[n,g])))`
 
+## Tensor layout
+
+Layout `gemlite_mxfp4_w64_k64`. `L` is the original input width and `K` is the padded width.
+
+| Tensor | Layer packer input | GEMM storage |
+|---|---|---|
+| Weights `W` | E2M1 codes `[N, L]` or packed bytes `[N, L/2]` | Flat `uint8` buffer of `N×K/2` bytes |
+| Weight scales `sW` | E8M0 `[N, ceil(L/32)]` | Flat E8M0 bytes viewed as `[K/64, N/64, 8, 4, 2, 2]` |
+
+- `W` stores 64-channel tiles in `[K panel, N panel]` order. A full tile holds 128 values per row (64 bytes). A final 64-value tile uses only 32 bytes per row.
+- Within a tile row, 16-byte chunk `v` goes to slot `v XOR ((r // 2) % V)` where `r = n % 64` and `V` is the number of chunks per row (4 or 2).
+- The `[8, 4, 2]` axes of `sW` index channel `r` as `[r % 8, (r // 8) % 4, r // 32]`. The last axis pairs consecutive K32 scales.
+- `A` is row-major `uint8 [M, K/2]`. Both `A` and `W` store even K indices in the low nibble. `sA` stores E8M0 bytes in `[K/64, 2P]`, viewed as `[K/64, P, 2]`. The last axis pairs consecutive groups of 32 K values. `P = round_up(M, 128)`. See the [activation layout](../act_quant_mxfp4/README.md#tensor-layout) for row order and padding.
+
 ## Constraints
 
 - GemLite zero-pads K to `K % 64 = 0`. N must already satisfy `N % 64 = 0`.

@@ -6,10 +6,16 @@ Quantize each 32-value group `g` of the transformed input `X` for [A8W8 MXFP8](.
 
 `s[g] = 2^ceil(log2(max(amax(g) / 448, 2^-30)))` → `Q[g] = E4M3(X[g] / s[g])`
 
+## Tensor layout
+
+- Input is row-major `[M, L]` or `[M, 2L]` for gating (gate then up). `K` is `L` after padding.
+- `Q` is row-major `E4M3 [M, K]`.
+- `s` stores E8M0 bytes in `[K/32, P]`, one plane per group of 32 K values. `P = round_up(M, 128)`. Each 128-row panel uses `[16, 2, 4]` order. Row `r = m % 128` maps to `[r % 16, (r // 16) % 2, r // 32]`. Padded rows use byte `127` (scale 1).
+
 ## Constraints
 
 - BF16 or FP16. SiLU, GELU and tanh-GELU support gating. Squared ReLU runs ungated.
-- GemLite zero-pads K to `K % 32 = 0`. Gated input stores gate then up in each row. Scale storage rounds M up to a multiple of 128.
+- GemLite zero-pads K to `K % 32 = 0`.
 
 ## PTX files
 

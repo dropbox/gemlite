@@ -8,9 +8,15 @@ For [A8W8 blockwise FP8](../a8w8_dense_block_fp8/README.md), each group `g` of 1
 
 Plain quantization multiplies by the rounded FP32 reciprocal. Fused SiLU-mul follows vLLM’s fused operator. It keeps the product in FP32, floors the scale at `1 / (448 × 512)` and divides by the scale before E4M3 conversion.
 
+## Tensor layout
+
+- Input is row-major `[M, L]` or `[M, 2L]` for gating (gate then up). `K` is `L` after padding.
+- `Q` is row-major `E4M3 [M, K]`.
+- `s` is row-major FP32 `[M, K/128]`, one scale per 128 consecutive values.
+
 ## Constraints
 
-- GemLite zero-pads K to `K % 128 = 0`. Input stride counts elements, including both halves of a gated input.
+- GemLite zero-pads K to `K % 128 = 0`.
 - BF16 or FP16. SiLU, GELU and tanh-GELU support gating. Squared ReLU runs ungated.
 - BF16-only kernels require 16-byte alignment, no K padding and plain input or SiLU-mul.
 

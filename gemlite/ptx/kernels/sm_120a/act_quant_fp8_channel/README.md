@@ -6,9 +6,15 @@ For [A8W8 channelwise FP8](../a8w8_dense_channel_fp8/README.md), each transforme
 
 `s[g] = max(amax(g) / 448, 1e-6)` → `Q[g] = E4M3(X[g] / s[g])`
 
+## Tensor layout
+
+- Input is row-major `[M, L]` or `[M, 2L]` for gating (gate then up). `K` is `L` after padding.
+- `Q` is row-major `E4M3 [M, K]`.
+- `s` is FP32 `[M, 1]`, one scale per row.
+
 ## Constraints
 
-- GemLite zero-pads K to `K % 32 = 0`. Input stride counts elements, including both halves of a gated input.
+- GemLite zero-pads K to `K % 32 = 0`.
 - BF16 or FP16. SiLU, GELU and tanh-GELU support gating. Squared ReLU runs ungated.
 - BF16-only kernels require 16-byte alignment, no K padding and plain input or SiLU-mul. Cluster variants share row maxima across blocks and require cluster launch support.
 

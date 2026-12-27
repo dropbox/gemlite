@@ -2,15 +2,21 @@
 
 ## Operation
 
-One E8M0 scale per 32 values, stored in the [dense kernel](../a8w8_dense_mxfp8/README.md) lane order. Only the scale storage rounds M up to 128.
+One E8M0 scale per 32 values, stored in the [dense kernel](../a8w8_dense_mxfp8/README.md) lane order.
 
 `z = x + residual`, `h = z / sqrt(mean(z²) + ε)`, `s = 2^max(ceil(log2(amax(abs(y)) / 448)), -30)`, `q = E4M3(y / s)`.
 
 Standard RMSNorm uses `y = BF16(BF16(h) × weight)`. Unit offset uses `y = BF16(h × (1 + weight))`. Without a residual, `z = x`. With a residual the kernel also returns `BF16(z)`.
 
+## Tensor layout
+
+- `X` and the optional residual are BF16 `[..., K]`. The BF16 norm weight `[K]` is shared by all `M` rows.
+- `q` is row-major `E4M3 [..., K]`.
+- `s` stores E8M0 bytes in `[K/32, P]`, one plane per group of 32 K values. `P = round_up(M, 128)`. Each 128-row panel uses `[16, 2, 4]` order. Row `r = m % 128` maps to `[r % 16, (r // 16) % 2, r // 32]`. Padded rows use byte `127` (scale 1).
+
 ## Constraints
 
-- Contiguous BF16 X and optional residual `[..., K]`, BF16 weight `[K]`, positive ε, 16-byte aligned.
+- Use contiguous, 16-byte aligned tensors and positive ε.
 - `K % 32 = 0`, `0 < K ≤ 32768`, fewer than 2³¹ input elements.
 
 ## PTX files
@@ -28,7 +34,7 @@ Standard RMSNorm uses `y = BF16(BF16(h) × weight)`. Unit offset uses `y = BF16(
 | [rmsnorm_act_quant_1x8192_v6.ptx](rmsnorm_act_quant_1x8192_v6.ptx) | 512 | 8192 | Ordered FP32 reduction for one row, 2048 ≤ K ≤ 8192 |
 
 All tiles mask K tails. Four entries support standard and unit-offset weights with or without residual addition.
-Extra CTAs fill only the missing scale rows in the final W64 panel.
+Extra CTAs fill unused scale rows in the last 128-row panel.
 
 ## M bucketing
 

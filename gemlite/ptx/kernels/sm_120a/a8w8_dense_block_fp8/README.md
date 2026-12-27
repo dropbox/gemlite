@@ -6,6 +6,18 @@ E4M3 matmul with FP32 accumulation. Apply FP32 scales per [activation group](../
 
 `Y[m,n] = BF16(Σ_g (sA[m,g] × sW[g,⌊n/128⌋] × dot(A[m,g], W[n,g])))`
 
+## Tensor layout
+
+Layout `gemlite_fp8_block`. `L` is the original input width and `K` is the padded width.
+
+| Tensor | Layer packer input | GEMM storage |
+|---|---|---|
+| Weights `W` | E4M3 `[N, L]` | E4M3 `[N, K]` |
+| Weight scales `sW` | FP32 `[ceil(N/128), ceil(L/128)]` | FP32 `[K/128, ceil(N/128)]` |
+
+The packer transposes only the scale grid. Each scale covers up to 128 output channels and 128 K values.
+`A` is E4M3 `[M, K]` and `sA` is FP32 `[M, K/128]`. All GEMM buffers are row-major.
+
 ## Constraints
 
 - GemLite zero-pads K to `K % 128 = 0`. N must already satisfy `N % 64 = 0`.

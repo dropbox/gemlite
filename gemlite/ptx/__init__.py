@@ -22,15 +22,6 @@ from .packing import FORMATS, FP8_CHANNEL, FP8_BLOCK, MXFP4, MXFP8, NVFP4, PACKE
 
 KERNELS = Path(__file__).parent / "kernels"
 
-# Explicit artifact paths retained for offline tools that read the SM120
-# files without initializing CUDA. Runtime routing uses the device below.
-DEFAULT_MANIFEST = KERNELS / "sm_120a" / NVFP4.bundle / "manifest.json"
-MXFP4_MANIFEST = KERNELS / "sm_120a" / MXFP4.bundle / "manifest.json"
-MXFP8_MANIFEST = KERNELS / "sm_120a" / MXFP8.bundle / "manifest.json"
-FP8_CHANNEL_MANIFEST = KERNELS / "sm_120a" / FP8_CHANNEL.bundle / "manifest.json"
-FP8_BLOCK_MANIFEST = KERNELS / "sm_120a" / FP8_BLOCK.bundle / "manifest.json"
-
-
 _dispatches = weakref.WeakSet()
 # Own launch templates only while hot. Dispatches retain bucket winners
 # and their CUDA modules independently for the lifetime of captured graphs.
@@ -175,15 +166,42 @@ def _driver():
 
 @lru_cache(maxsize=None)
 def _architecture(ordinal):
+    torch.cuda.init()
     lib = _driver()
     target = lib.glptx_architecture(os.fsencode(KERNELS), ordinal)
     if target is None:
         raise RuntimeError(lib.glptx_error().decode())
-    return KERNELS / target.decode()
+    return target.decode()
 
 
-def _bundle_path(folder, ordinal):
-    return str(_architecture(ordinal) / folder / "manifest.json")
+def _cuda_device(device):
+    device = torch.device("cuda" if device is None else device)
+    if device.type != "cuda":
+        raise ValueError("The PTX backend requires CUDA")
+    if device.index is None:
+        device = torch.device("cuda", torch.cuda.current_device())
+    return device
+
+
+@lru_cache(maxsize=None)
+def _bundle_path(sm, bundle):
+    if not sm.startswith("sm_") or Path(sm).name != sm:
+        raise ValueError(f"Invalid PTX architecture name: {sm!r}")
+    if not bundle or bundle == ".." or Path(bundle).name != bundle:
+        raise ValueError(f"Invalid PTX bundle name: {bundle!r}")
+    path = KERNELS / sm / bundle / "manifest.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"No PTX manifest for {bundle!r} on {sm}: {path}")
+    return path
+
+
+def manifest_path(bundle: str, *, device=None, sm=None) -> Path:
+    """Resolve a bundled operation on a CUDA device, or pass sm for offline use."""
+    if sm is None:
+        sm = _architecture(_cuda_device(device).index)
+    elif device is not None:
+        raise ValueError("Specify either device or sm, not both")
+    return _bundle_path(sm, bundle)
 
 
 def configure(manifest=None, *, device=None):
@@ -191,8 +209,7 @@ def configure(manifest=None, *, device=None):
     if manifest is None:
         manifest = os.environ.get("GEMLITE_PTX_MANIFEST")
     if manifest is None:
-        torch.cuda.init()
-        return _bundle_path(NVFP4.bundle, torch.cuda.current_device() if device is None else device.index)
+        return str(manifest_path(NVFP4.bundle, device=device))
     if not manifest:
         raise ValueError("Expected a nonempty PTX manifest path")
     path = Path(manifest).expanduser().resolve(strict=True)
@@ -353,10 +370,10 @@ _open_dispatch = lru_cache(maxsize=None)(_Dispatch)
 
 
 def _cached_dispatch(source, device, *, ordered=False):
-    directory = _architecture(device.index)
+    sm = _architecture(device.index)
     # Explicit paths are absolute. Normalize before caching so direct and
     # layer calls share the same native dispatch and measured winners.
-    path = source if os.path.isabs(source) else str(directory / source / "manifest.json")
+    path = source if os.path.isabs(source) else str(_bundle_path(sm, source))
     return _open_dispatch(path, device, ordered=ordered)
 
 
@@ -408,6 +425,8 @@ class Plan:
         self.requires_pack = bool(self.lib.glptx_requires_pack(self.handle))
         self.layout = self.lib.glptx_layout(self.handle).decode()
         self.packer = PACKERS[self.layout]
+        if self.packer.rule.abi != self.abi or self.packer.k_alignment != fmt.k_alignment:
+            raise ValueError(f"PTX packing contract mismatch for {self.layout}")
         self.scale_k = self.packer.rule.scale_columns(k)
         self.a_dtype = self.packer.activation_dtype
 
@@ -556,11 +575,7 @@ def load(path, m, n, k, *, device=None, retune=False, ordered=False):
     Both dense and activation calls bypass saved and in-process choices.
     ordered=True restricts GEMM to the ordered K profile of a bundled manifest.
     """
-    device = torch.device("cuda" if device is None else device)
-    if device.type != "cuda":
-        raise ValueError("The PTX backend requires CUDA")
-    if device.index is None:
-        device = torch.device("cuda", torch.cuda.current_device())
+    device = _cuda_device(device)
     if any(not 0 < dim < 2**31 for dim in (m, n, k)):
         raise ValueError("Expected positive int32 dimensions")
     if path is None:

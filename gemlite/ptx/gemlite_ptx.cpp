@@ -250,8 +250,7 @@ struct Kernel : KernelInfo {
         : KernelInfo{*op.format, ctx, a.header.at("layout").get<std::string>(), op.name},
           constraints(a.header, format), contract(format.validate(a.header, format)) {
         const auto& h = a.header;
-        require(layout == format.layout || (contract.abi == Abi::Legacy && layout == legacy_layout),
-                "PTX layout disagrees with operation");
+        require(layout == format.layout, "PTX layout disagrees with operation");
         name = h.at("id").get<std::string>();
         if (h.at("launch").value("persistent", false) || contract.reduction != Reduction::None)
             max_ctas = sms;

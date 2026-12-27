@@ -27,6 +27,8 @@ struct LegacyScalars {
 };
 static_assert(sizeof(LegacyScalars) == 112);
 
+constexpr const char* tiled_layout = "gemlite_nvfp4_w64_lane4";
+
 Contract validate(const json& h, const glptx_format& f) {
     const auto& launch = h.at("launch");
     const auto& cfg = h.at("constexpr");
@@ -45,7 +47,7 @@ Contract validate(const json& h, const glptx_format& f) {
     require(launch.at("grid") == grid && cfg.at("BLOCK_SIZE_M") == tile[0] && cfg.at("BLOCK_SIZE_N") == tile[1] &&
                 cfg.at("BLOCK_SIZE_K") == tile[2] && cfg.at("EVEN_M") == !tail &&
                 cfg.at("EVEN_N") && cfg.at("EVEN_K"), "Invalid PTX launch metadata");
-    const bool packed = h.at("layout") == "gemlite_nvfp4_w64_lane4";
+    const bool packed = h.at("layout") == tiled_layout;
     const bool grid_stride = launch.value("scheduler", "") == "grid_stride";
     require(launch.value("persistent", false) == (stream || grid_stride) &&
             (!stream || (launch.contains("abi") && cfg.at("use_tma"))),
@@ -181,13 +183,16 @@ CUresult fill(const Plan& p, const glptx_buffers& b, CUdeviceptr scratch,
 constexpr ActivationLayout activation{
     "activation_nvfp4_v2", "activation_nvfp4_v1", "fp8e4nv", 4, 16, 16, true
 };
-constexpr Format format{
-    {"dense_nvfp4_v1", activation.scale_dtype, "bf16", "fp32", activation.activation_bits,
-     4, activation.group_size, true, 256, activation.scale_row_multiple},
-    activation,
-    "gemlite_nvfp4_w64_lane4", "gemlite_pack_nvfp4", "nvfp4_reduce", 128, 64, false, false,
-    validate, encode_maps, fill<glptx_plan>, bind
-};
+constexpr Format dense(const char* layout, const char* pack, int k_alignment, int panel_k, int panel_n) {
+    return {
+        {"dense_nvfp4_v1", activation.scale_dtype, "bf16", "fp32", activation.activation_bits,
+         4, activation.group_size, true, k_alignment, activation.scale_row_multiple},
+        activation, layout, pack, "nvfp4_reduce", panel_k, panel_n, false, false,
+        validate, encode_maps, fill<glptx_plan>, bind
+    };
+}
+constexpr auto w64 = dense(tiled_layout, "gemlite_pack_nvfp4", 256, 128, 64);
+constexpr auto linear = dense("gemlite_2d_e4m3_g16", nullptr, 256, 128, 1);
 
 // Named entries select the generated GemLite fragment once at setup.
 // The grid dimensions remain runtime values for all input widths.

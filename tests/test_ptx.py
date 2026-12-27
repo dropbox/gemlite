@@ -26,7 +26,8 @@ class TestPTX(unittest.TestCase):
 
     def test_nvfp4(self):
         m, k, n = 129, 512, 256
-        plan = ptx.load(ptx.DEFAULT_MANIFEST, m, n, k)
+        manifest = ptx.manifest_path(ptx.NVFP4.bundle)
+        plan = ptx.load(manifest, m, n, k)
         # E2M1 codes 2 and 10 encode +1 and -1. Each activation group peaks at 6.
         signs = torch.randint(2, (n, k), dtype=torch.uint8, device="cuda")
         codes = 2 + 8 * signs
@@ -41,21 +42,21 @@ class TestPTX(unittest.TestCase):
         self.check_launch(plan, a, sa, b, sb, alpha, expected)
         for kernel in ("gemm_64x64x256", "gemm_64x128x256",
                        "gemm_streamk_128x128x128", "gemm_streamk_128x256x128"):
-            tiled = ptx.load(ptx.DEFAULT_MANIFEST.with_name(kernel + ".ptx"), m, n, k)
+            tiled = ptx.load(manifest.with_name(kernel + ".ptx"), m, n, k)
             self.check_launch(tiled, a, sa, b, sb, alpha, expected)
 
         # Just over one wave, two CTAs can share a tile. Replay reuses their counters.
         sms = torch.cuda.get_device_properties(x.device).multi_processor_count
         rows = torch.arange((sms // 2 + 1) * 128 - 1, device=x.device) % m
-        stream = ptx.load(ptx.DEFAULT_MANIFEST.with_name("gemm_streamk_128x128x128.ptx"), rows.numel(), n, k)
-        wide = ptx.load(ptx.DEFAULT_MANIFEST, rows.numel(), n, k)
+        stream = ptx.load(manifest.with_name("gemm_streamk_128x128x128.ptx"), rows.numel(), n, k)
+        wide = ptx.load(manifest, rows.numel(), n, k)
         qa, qs, _ = wide.quantize(x[rows].bfloat16(), torch.ones(1, device=x.device))
         self.check_launch(stream, qa, qs, b, sb, alpha, expected[rows])
 
         # RMSNorm of a constant row rounds to one in BF16. Check the native
         # FP4 encodings and the permuted MX scale rows against standalone packing.
-        for fmt, path in (("nvfp4", ptx.DEFAULT_MANIFEST), ("mxfp4", ptx.MXFP4_MANIFEST),
-                          ("mxfp8", ptx.MXFP8_MANIFEST)):
+        for fmt, rule in (("nvfp4", ptx.NVFP4), ("mxfp4", ptx.MXFP4), ("mxfp8", ptx.MXFP8)):
+            path = ptx.manifest_path(rule.bundle)
             width = 6656
             gamma = torch.zeros(width, dtype=torch.bfloat16, device="cuda")
             meta = torch.ones(1, device="cuda") if fmt == "nvfp4" else None
@@ -109,7 +110,8 @@ class TestPTX(unittest.TestCase):
 
     def test_mxfp8(self):
         m, k, n = 13, 736, 192
-        plan = ptx.load(ptx.MXFP8_MANIFEST, m, n, k)
+        manifest = ptx.manifest_path(ptx.MXFP8.bundle)
+        plan = ptx.load(manifest, m, n, k)
         w = torch.randint(-4, 5, (n, k), device="cuda").to(torch.float8_e4m3fn)
         scale = torch.randint(125, 130, (n, k // 32), dtype=torch.uint8, device="cuda")
         b, sb = ptx.prepare_weights(plan, w, scale)
@@ -120,7 +122,7 @@ class TestPTX(unittest.TestCase):
         weight = w.float() * (scale.float() - 127).exp2().repeat_interleave(32, 1)
         self.check_launch(plan, a, sa, b, sb, None, (x @ weight.T).bfloat16())
         # A compact K32 panel exercises both exceptional E8M0 encodings in GEMV.
-        gemv = ptx.load(ptx.MXFP8_MANIFEST.with_name("gemv_1x16x64_v2.ptx"), 1, n, 32)
+        gemv = ptx.load(manifest.with_name("gemv_1x16x64_v2.ptx"), 1, n, 32)
         ones = torch.ones((n, 32), dtype=torch.float8_e4m3fn, device="cuda")
         sw = torch.zeros((n, 1), dtype=torch.uint8, device="cuda")
         sw[1] = 255
@@ -138,7 +140,7 @@ class TestPTX(unittest.TestCase):
     def test_mxfp4(self):
         # A partial group and a compact final panel. Every 32 values change scale.
         m, k, n = 13, 704, 192
-        plan = ptx.load(ptx.MXFP4_MANIFEST, m, n, k)
+        plan = ptx.load(ptx.manifest_path(ptx.MXFP4.bundle), m, n, k)
         signs = torch.randint(2, (n, k), dtype=torch.uint8, device="cuda")
         codes = 2 + 8 * signs
         scale = torch.randint(125, 130, (n, k // 32), dtype=torch.uint8, device="cuda")
@@ -162,7 +164,8 @@ class TestPTX(unittest.TestCase):
         x[:, 128:256] = 224
         x[0] = 0
         padded = torch.nn.functional.pad(x.float(), (0, 7))
-        for manifest, block in ((ptx.FP8_CHANNEL_MANIFEST, False), (ptx.FP8_BLOCK_MANIFEST, True)):
+        for rule, block in ((ptx.FP8_CHANNEL, False), (ptx.FP8_BLOCK, True)):
+            manifest = ptx.manifest_path(rule.bundle)
             plan = ptx.load(manifest, m, n, k)
             # Both weight conventions give a multiplier of two.
             row = torch.full((m, k), 3., device="cuda", dtype=torch.bfloat16)
@@ -230,6 +233,6 @@ class TestPTX(unittest.TestCase):
 
     def test_invalid_dimensions(self):
         with self.assertRaises(RuntimeError):
-            ptx.load(ptx.DEFAULT_MANIFEST, 1, 64, 255)
+            ptx.load(ptx.manifest_path(ptx.NVFP4.bundle), 1, 64, 255)
         with self.assertRaises(RuntimeError):
-            ptx.load(ptx.MXFP8_MANIFEST, 1, 63, 256)
+            ptx.load(ptx.manifest_path(ptx.MXFP8.bundle), 1, 63, 256)

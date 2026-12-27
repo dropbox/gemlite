@@ -73,7 +73,7 @@ _ptx_linear = None  # Loaded only when selecting PTX.
 
 
 def set_backend(backend: str, *, manifest=None) -> None:
-    """Select before packing layers, warmup and capture. PTX uses the bundled SM120 manifest by default."""
+    """Select before packing layers, warmup and capture. PTX selects bundles for each CUDA device."""
     global _PTX_SOURCE, _ptx_linear
     if backend == "triton":
         if manifest is not None:

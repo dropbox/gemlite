@@ -5,26 +5,35 @@ struct Operation {
     std::string name;
     const Format* format = nullptr;
 
-    void select(json& doc, const char* requested) {
-        const std::string primary = doc.value("default_operation", legacy_operation);
-        name = requested ? requested : primary;
+    std::string layout_name(const json& doc, const std::string& target) const {
+        if (doc.contains("weight_layout")) return doc.at("weight_layout").get<std::string>();
+        // Early schema-1 exports declared the layout only on the variants.
+        for (const auto& v : doc.at("variants"))
+            if (v.at("operation") == name && v.at("target") == target)
+                return v.at("layout").get<std::string>();
+        throw std::runtime_error("Missing PTX weight layout for " + name + " on " + target);
+    }
+
+    void select(json& doc, const char* requested, const std::string& target) {
+        name = requested ? std::string(requested) : doc.value("default_operation", legacy_operation);
         if (doc.contains("operations")) {
             const auto& ops = doc.at("operations");
             require(ops.is_object() && ops.contains(name), "Unknown PTX operation: " + name);
             const auto& op = ops.at(name);
-            const auto& f = format_by_abi(op.at("abi").get_ref<const std::string&>());
+            if (op.contains("weight_layout")) doc["weight_layout"] = op.at("weight_layout");
+            const auto& f = dense_layout(op.at("abi").get_ref<const std::string&>(), layout_name(doc, target));
             require(op.at("kernel_type") == "dense" &&
                     op.at("activation_bits") == f.activation_bits && op.at("weight_bits") == f.weight_bits &&
                     op.at("group_size") == f.group_size && op.at("has_alpha") == bool(f.has_alpha) &&
                     op.at("scale_dtype") == f.scale_dtype && op.at("output_dtype") == f.output_dtype &&
                     op.at("acc_dtype") == f.acc_dtype && op.at("k_alignment") == f.k_alignment &&
+                    (!op.contains("n_alignment") || op.at("n_alignment") == f.panel_n) &&
                     op.at("scale_row_multiple") == f.scale_row_multiple,
                     "Incompatible dense operation descriptor: " + name);
             format = &f;
-            if (op.contains("weight_layout")) doc["weight_layout"] = op.at("weight_layout");
         } else {
             require(name == legacy_operation, "Missing operation descriptor: " + name);
-            format = formats[0];
+            format = &dense_layout(nv::linear.abi, layout_name(doc, target));
         }
     }
 };
@@ -38,7 +47,7 @@ struct Constraints {
     Constraints(const json& v, const Format& f) {
         const auto& c = v.at("constraints");
         tile = c.at("mnk_multiple").get<std::array<int,3>>();
-        n_alignment = v.at("layout") == legacy_layout ? 1 : f.panel_n;
+        n_alignment = f.panel_n;
         fixed_m = c.value("fixed_m", 0);
         min_k = c.value("min_k", 1);
         splits = c.value("k_splits", 1);

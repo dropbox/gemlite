@@ -122,6 +122,7 @@ struct ActivationLayout {
     }
 };
 
+// One native contract per physical layout. Several layouts can share an ABI.
 struct Format : glptx_format {
     const ActivationLayout& activation;
     const char* layout;
@@ -180,13 +181,14 @@ struct ActivationKey {
 #include "formats/rmsnorm.h"
 
 constexpr const char* legacy_operation = "dense_nvfp4_bf16";
-constexpr const char* legacy_layout = "gemlite_2d_e4m3_g16";
-constexpr const Format* formats[] = {&nv::format, &mx::fp8, &mx::fp4, &fp8::channel, &fp8::block};
 
-const Format& format_by_abi(std::string_view abi) {
-    for (auto* f : formats)
-        if (abi == f->abi) return *f;
-    throw std::runtime_error("Unsupported dense PTX ABI: " + std::string(abi));
+const Format& dense_layout(std::string_view abi, std::string_view layout) {
+    static constexpr const Format* layouts[] = {
+        &nv::w64, &nv::linear, &mx::fp8, &mx::fp4, &fp8::channel, &fp8::block
+    };
+    for (auto* f : layouts)
+        if (layout == f->layout && abi == f->abi) return *f;
+    throw std::runtime_error("Unsupported PTX layout " + std::string(layout) + " for " + std::string(abi));
 }
 
 // Several dense formats may consume the same quantizer output. Select
@@ -217,7 +219,7 @@ const QuantFactory& quant_factory(const json& row) {
         {rms::block, make_norm<rms::block, fp8::block>},
         {rms::mx8, make_norm<rms::mx8, mx::fp8>},
         {rms::mx4, make_norm<rms::mx4, mx::fp4>},
-        {rms::nv4, make_norm<rms::nv4, nv::format>},
+        {rms::nv4, make_norm<rms::nv4, nv::w64>},
     };
     const auto& abi = row.at("abi");
     for (const auto& f : factories)

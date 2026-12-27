@@ -137,7 +137,7 @@ struct glptx_dispatch {
             require(!requested || op.name == requested, "Incompatible direct PTX operation");
             const auto& launch = h.at("launch");
             require(launch.contains("abi") || op.name == legacy_operation, "Unknown legacy PTX operation");
-            op.format = &format_by_abi(launch.value("abi", formats[0]->abi));
+            op.format = &dense_layout(launch.value("abi", nv::linear.abi), weight_layout);
             return;
         }
         require(path.extension() == ".json", "Expected manifest JSON or PTX");
@@ -150,11 +150,11 @@ struct glptx_dispatch {
             require(quant_profile, "No compatible activation quantization profile");
             return;
         }
-        op.select(manifest, requested);
+        op.select(manifest, requested, target);
         if (!retune) buckets.load(manifest);
         const auto& entries = manifest.at("variants");
         require(entries.is_array(), "Invalid PTX variants");
-        weight_layout = manifest.value("weight_layout", "");
+        weight_layout = op.format->layout;
         profile = dispatch_profile(manifest, op, device_name, target);
         // Filter once, before indexing exact shapes, bucketing or timing a miss.
         std::set<std::string> allowed;
@@ -167,7 +167,6 @@ struct glptx_dispatch {
         std::set<std::string> unavailable;
         for (const auto& v : entries) {
             if (v.at("target") != target || v.at("operation") != op.name) continue;
-            if (weight_layout.empty()) weight_layout = v.at("layout").get<std::string>();
             if (v.at("layout") != weight_layout) {
                 require(manifest.contains("weight_layout"), "Mixed PTX layouts require weight_layout");
                 continue;

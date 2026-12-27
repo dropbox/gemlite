@@ -8,11 +8,19 @@ from struct import Struct
 import torch
 
 from . import _get_device, _stream_ptr
-from .packing import FP8_BLOCK, FP8_CHANNEL, MXFP4, MXFP8, NVFP4
+from .layouts.fp8 import FP8Block, FP8Channel
+from .layouts.mx import MXFP4W64, MXFP8W64
+from .layouts.nvfp4 import NVFP4W64
+from .dense_formats import MXFP4, MXFP8, NVFP4
+
 
 MAX_K = 32768
-RMSNORM_FORMATS = {"fp8_channel": FP8_CHANNEL, "fp8_block": FP8_BLOCK,
-          "mxfp8": MXFP8, "mxfp4": MXFP4, "nvfp4": NVFP4}
+# The fused output must match the consuming layout's activation contract.
+_RMS_LAYOUTS = {
+    "fp8_channel": FP8Channel, "fp8_block": FP8Block,
+    "mxfp8": MXFP8W64, "mxfp4": MXFP4W64, "nvfp4": NVFP4W64,
+}
+RMSNORM_FORMATS = {name: layout.rule for name, layout in _RMS_LAYOUTS.items()}
 
 
 def _outputs(x, weight, residual, input_scale, epsilon, format, unit_offset):
@@ -97,17 +105,17 @@ def rmsnorm_quantize(x, weight, epsilon=1e-6, *, format="fp8_channel", input_sca
     when the residual owns writable storage and its old value is no longer needed.
     For NVFP4, input_scale is the calibrated FP32 multiplier on the same device.
     """
-    rule = RMSNORM_FORMATS.get(format)
-    if rule is None:
+    layout = _RMS_LAYOUTS.get(format)
+    if layout is None:
         raise ValueError(f"Unknown RMSNorm quantization format {format}")
     if not x.is_cuda or x.dtype != torch.bfloat16 or x.ndim < 1 or not x.is_contiguous():
         raise ValueError("RMSNorm expects contiguous BF16 CUDA activations")
     k = x.shape[-1]
-    if not 0 < x.numel() < 2**31 or k > MAX_K or k % rule.k_alignment:
-        raise ValueError(f"RMSNorm requires K <= {MAX_K} divisible by {rule.k_alignment}")
+    if not 0 < x.numel() < 2**31 or k > MAX_K or k % layout.k_alignment:
+        raise ValueError(f"RMSNorm requires K <= {MAX_K} divisible by {layout.k_alignment}")
     if weight is None:
         raise ValueError("RMSNorm requires a BF16 weight vector")
-    if (input_scale is not None) != (rule is NVFP4):
+    if (input_scale is not None) != (layout.rule is NVFP4):
         raise ValueError("Only calibrated NVFP4 takes an input_scale multiplier")
     if input_scale is not None and (input_scale.device != x.device or
                                     input_scale.dtype != torch.float32 or input_scale.numel() != 1):

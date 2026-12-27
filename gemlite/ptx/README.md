@@ -41,6 +41,20 @@ kernels/
         └── README.md      Operation, variant descriptions and input requirements
 ```
 
+Use `ptx.manifest_path(bundle, device=...)` to inspect a bundle on a specific GPU.
+Omit `device` for the current GPU or pass `sm` to read files without initializing CUDA.
+
+```python
+from gemlite import ptx
+
+path = ptx.manifest_path(ptx.MXFP8.bundle, device="cuda:0")
+offline = ptx.manifest_path("act_quant_fp8_block", sm="sm_120a")
+```
+
+For dense layers, the manifest’s `weight_layout` selects a [packer](layouts/).
+At load time GemLite pads K and checks N using that layout’s alignment rules.
+GPUs that use the same layout share the same packer.
+
 ## Kernel selection
 
 The dispatcher queries each GPU once, checks the architecture’s device list

@@ -8,6 +8,21 @@ E2M1 matmul with weights packed in 64-channel panels and FP32 accumulation. Each
 
 For global [activation](../act_quant_nvfp4/README.md) and weight multipliers `a` and `w`, use `α = (1/w) × (1/a)`.
 
+## Tensor layout
+
+Layout `gemlite_nvfp4_w64_lane4`. `L` is the original input width and `K` is the padded width.
+
+| Tensor | Layer packer input | GEMM storage |
+|---|---|---|
+| Weights `W` | E2M1 codes `[N, L]` or packed bytes `[N, L/2]` | `uint8 [K/128, N/64, 4096]` |
+| Weight scales `sW` | E4M3 `[N, ceil(L/16)]` | E4M3 `[K/128, N/64, 512]` |
+
+- Each tile covers 64 channels and 128 K values. In channel `r = n % 64`, 16-byte chunk `v` goes to slot `v XOR ((r // 2) % 4)` within the 64-byte row.
+- View each scale tile as `[8, 4, 2, 8]`. Channel `r` maps to `[r % 8, (r // 8) % 4, r // 32]` followed by its eight consecutive scales.
+- `A` is row-major `uint8 [M, K/2]`. Both `A` and `W` store even K indices in the low nibble. `sA` is row-major E4M3 `[M, K/16]` or `[round_up(M, 16), K/16]`. `α` is one FP32 scalar.
+
+For direct `ptx.prepare_weights` calls with padded row-major tensors, pass `W.T` (packed bytes) and `sW.T.contiguous().T`. The layer packer creates these views automatically.
+
 ## Constraints
 
 - GemLite zero-pads K to `K % 256 = 0`. N must already satisfy `N % 64 = 0`.

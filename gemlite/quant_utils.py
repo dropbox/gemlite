@@ -782,7 +782,7 @@ def scale_activations_mxfp4_triton(
 
 
 def scale_activations_nvfp4_triton(
-    tensor: Tensor, meta_scale=None, *, pre_activation: str = "none", output_width=None, autotune=True,
+    tensor: Tensor, meta_scale=None, *, pre_activation: str = "none", output_width=None,
 ) -> Tuple[Tensor, Tensor, Tensor]:
     x, k, padded = _activation_input(tensor, 16, pre_activation, output_width)
     m = x.shape[0]
@@ -804,18 +804,9 @@ def scale_activations_nvfp4_triton(
         amax = counter = state = None
         grid = _activation_grid(padded, k)
     if m:
-        kernel = scale_activations_nvfp4_triton_kernel
-        launch = {}
-        if not autotune:
-            # Offline SM120 NVFP4 prefill choices. Keep the alignment heuristics
-            # and bypass the autotuner, including for a cold calibrated layer.
-            kernel = kernel.fn
-            wide = not dynamic and k > 8192
-            launch = dict(BLOCK_SIZE_M=32 if dynamic or wide else 16, BLOCK_SIZE_K=256,
-                          num_warps=8 if wide else 4, num_stages=1)
-        kernel[grid](
+        scale_activations_nvfp4_triton_kernel[grid](
             x, out, scales, meta_scale, amax, counter, state, m, padded, k,
-            get_closest_m(m), tensor.shape[-1], pre_activation, _use_fp4_pack(x.device), dynamic, **launch,
+            get_closest_m(m), tensor.shape[-1], pre_activation, _use_fp4_pack(x.device), dynamic,
         )
     return out, scales, meta_scale
 

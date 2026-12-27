@@ -124,7 +124,7 @@ def _scalar_key(t):
 
 def _validate(b, sb, weight, scale, alpha, layout, n, k, width, activation):
     packer = BY_ID[layout]
-    if packer.rule.width(width) != k:
+    if packer.width(width) != k:
         raise ValueError("PTX kernel and packed layer weight layouts differ")
     packer.validate(b, sb, n, k)
     mode = _ACTIVATION.get(activation)

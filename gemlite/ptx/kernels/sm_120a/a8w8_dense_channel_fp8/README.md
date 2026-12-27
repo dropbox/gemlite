@@ -6,6 +6,18 @@ E4M3 matmul with FP32 accumulation. Apply the [token scale](../act_quant_fp8_cha
 
 `Y[m,n] = BF16(dot(A[m,:], W[n,:]) × sA[m] × sW[n])`
 
+## Tensor layout
+
+Layout `gemlite_fp8_channel`. `L` is the original input width and `K` is the padded width.
+
+| Tensor | Layer packer input | GEMM storage |
+|---|---|---|
+| Weights `W` | E4M3 `[N, L]` | E4M3 `[N, K]` |
+| Weight scales `sW` | FP32 `[N, 1]` | FP32 `[N, 1]` |
+
+`A` is E4M3 `[M, K]` and `sA` is FP32 `[M, 1]`. All GEMM buffers are row-major.
+Each scale applies across all K values of its row.
+
 ## Constraints
 
 - GemLite zero-pads K to `K % 32 = 0`. N must already satisfy `N % 64 = 0`.
