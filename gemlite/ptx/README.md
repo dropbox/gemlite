@@ -93,26 +93,28 @@ Warm up the shapes you plan to capture before recording a CUDA graph.
 
 ## Environment variables
 
-### PTX backend
+Most users only need `GEMLITE_BACKEND=ptx` and `VLLM_GEMLITE_ENABLE=1` (plus `GEMLITE_PTXAS_PATH` if overriding the driver’s built-in PTX compiler). Everything else defaults to the fastest settings and is intended for custom overrides or debugging.
+
+### Common
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `GEMLITE_BACKEND` | `triton` | Set to `ptx` before creating or packing layers to use the native PTX backend. |
-| `GEMLITE_PTX_AUTOTUNE` | `fast` | Autotune policy on a manifest miss: `fast`, `max`, or `none` (manifest default only). |
-| `GEMLITE_GEMM_ORDERED_K` | `0` | Set to `1` before import to restrict GEMM selection to each manifest’s `ordered_k` profile (disables Split-K / Stream-K). |
-| `GEMLITE_PTX_MANIFEST` | (unset) | Override a single format’s manifest with an absolute path to a manifest JSON file. |
-| `GEMLITE_PTXAS_PATH` | (unset) | Path to a standalone `ptxas` binary to compile `.ptx` kernels instead of the CUDA driver JIT (CUBINs cached in `${XDG_CACHE_HOME:-$HOME/.cache}/gemlite/ptxas`). |
+| `GEMLITE_BACKEND` | `triton` | Set to `ptx` before loading weights to use the native PTX backend. |
+| `VLLM_GEMLITE_ENABLE` | `0` | Set to `1` to route supported pre-quantized vLLM checkpoints through GemLite. |
+| `GEMLITE_PTXAS_PATH` | (unset) | Path to a standalone `ptxas` binary (e.g., a newer CUDA toolkit `ptxas` on an older driver). Compiled CUBINs are cached in `${XDG_CACHE_HOME:-$HOME/.cache}/gemlite/ptxas`. |
 
-### vLLM integration
+### Advanced / debug
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `VLLM_GEMLITE_ENABLE` | `0` | Set to `1` to route supported pre-quantized checkpoints through GemLite. |
-| `VLLM_GEMLITE_ENABLE_LIST` | (unset) | Comma-separated subset of supported quantization schemes to enable. |
-| `VLLM_GEMLITE_ONTHEFLY_QUANT` | (unset) | Preset name enabling on-the-fly quantization for BF16/FP16 checkpoints. |
+| `GEMLITE_PTX_AUTOTUNE` | `fast` | On an uncached `(M, N, K)` shape: `fast` runs a quick GPU sweep, `max` runs a deeper multi-layer CUDA-graph sweep, and `none` skips timing and picks the manifest’s default/nearest bucket. |
+| `GEMLITE_GEMM_ORDERED_K` | `0` | Set to `1` before import to restrict GEMM selection to single-CTA full-K kernels (`ordered_k` profile, disabling Split-K / Stream-K) for stricter reduction-order determinism at lower small/mid-M speed. |
+| `GEMLITE_PTX_MANIFEST` | (unset) | Dev/testing override: point to a custom `manifest.json` or single `.ptx` file to override that one format without modifying the installed package. |
+| `VLLM_GEMLITE_ENABLE_LIST` | (unset) | Comma-separated subset of quantization schemes to run on GemLite (e.g., `A4W4_NVFP_DYNAMIC`); other formats in the checkpoint stay on stock vLLM. |
+| `VLLM_GEMLITE_ONTHEFLY_QUANT` | (unset) | For unquantized BF16/FP16 checkpoints: preset name (e.g., `NVFP4_DYNAMIC`, `MXFP8_DYNAMIC`) to quantize weights on the fly at load time. |
 | `VLLM_GEMLITE_SKIP_MODULES` | `lm_head,visual,vision` | Comma-separated module name components kept on stock vLLM (vision modules are always skipped). |
-| `VLLM_GEMLITE_FUSE_ACT_QUANT` | `1` | Fuse eligible dense MLP activations into GemLite input quantization (`0` disables). |
-| `VLLM_GEMLITE_FUSE_RMSNORM_QUANT` | `1` | Fuse eligible decoder `RMSNorm` layers with native PTX quantization (`0` disables). |
-| `VLLM_GEMLITE_USE_VLLM_QUANT` | `0` | Set to `1` to delegate PTX activation quantization to vLLM instead of GemLite’s native quantizers (disables RMSNorm fusion). |
+| `VLLM_GEMLITE_FUSE_ACT_QUANT` | `1` | Fuse dense MLP activations (`silu_and_mul`, `gelu_tanh_and_mul`, etc.) into `down_proj`’s quantization kernel to avoid a BF16 global-memory round-trip (`0` disables). |
+| `VLLM_GEMLITE_FUSE_RMSNORM_QUANT` | `1` | Fuse decoder `RMSNorm` (+ residual add) directly into the following linear’s PTX quantization kernel (`0` disables). |
+| `VLLM_GEMLITE_USE_VLLM_QUANT` | `0` | Debug/fallback flag: set to `1` to use vLLM’s stock activation quantizers instead of GemLite’s native PTX quantizers (also disables RMSNorm fusion). |
 
 [Kernel cards and benchmarks](kernels/sm_120a/README.md) · [vLLM integration](../vllm/README.md)
