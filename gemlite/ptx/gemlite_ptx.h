@@ -247,6 +247,37 @@ GLPTX_API int glptx_bind(const glptx_plan* plan, const glptx_buffers* buffers, g
 GLPTX_API CUresult glptx_launch(const glptx_call* call, CUstream stream);
 GLPTX_API void glptx_unbind(glptx_call* call);
 
+// Paged BF16 attention (head_dim=128) with deterministic sequential Split-K.
+typedef struct glptx_attn glptx_attn;
+
+typedef struct {
+    const glptx_attn* attn;
+    CUdeviceptr q, k_cache, v_cache, out;
+    CUdeviceptr cu_seqlens_q, seq_lens, block_table;
+    CUdeviceptr partial_o, partial_lse;
+    int num_seqs, total_q_tokens, max_q_len, max_kv_len;
+    int h_q, h_kv, page_size, window_size, is_causal;
+    int max_splits, kv_pool_blocks;
+    int force_kernel;  // -1 = manifest/auto, 0..4 = explicit kernel id
+    int force_splits;  // <=0 = manifest/auto, >0 = explicit split count
+    int force_reduce;  // -1 = manifest/auto, 0 = c1, 1 = c2
+    float scale_log2e;
+    unsigned long long sq_tok, sq_head, so_tok, so_head;
+    unsigned long long sk_blk, sk_pos, sk_head;
+    unsigned long long sv_blk, sv_pos, sv_head;
+    unsigned long long sbt_seq;
+    CUstream stream;
+} glptx_attn_args;
+
+GLPTX_API int glptx_attn_open(const char* manifest_path, glptx_attn** out);
+GLPTX_API int glptx_attn_open_tuned(const char* manifest_path, const char* mode, glptx_attn** out);
+GLPTX_API int glptx_attn_open_for_tuning(const char* manifest_path, const char* mode, glptx_attn** out);
+GLPTX_API int glptx_attn_set_autotune(glptx_attn* attn, const char* mode);
+GLPTX_API int glptx_attn_set_allocator(glptx_attn* attn, glptx_alloc_fn alloc, glptx_free_fn release);
+GLPTX_API const char* glptx_attn_tuning_results(const glptx_attn* attn);
+GLPTX_API void glptx_attn_close(glptx_attn* attn);
+GLPTX_API CUresult glptx_attn_submit(const void* packet, size_t size);
+
 #ifdef __cplusplus
 }
 #endif

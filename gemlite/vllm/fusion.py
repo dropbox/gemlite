@@ -64,6 +64,7 @@ class _FusedActivation(nn.Identity):
 
 def fuse_activation_quantization(model):
     counts = Counter()
+    skipped = Counter()
     for mlp in model.modules():
         children = frozenset(name for name, _ in mlp.named_children())
         if children not in _DENSE_MLP_CHILDREN:
@@ -88,12 +89,15 @@ def fuse_activation_quantization(model):
             continue
         gl.pre_activation = "none"
         if not gl.scaled_activations or not supports_pre_activation(gl.input_dtype, gl.channel_scale_mode):
+            skipped[f"format {gl.input_dtype.name} does not support pre-activation fusion"] += 1
             continue
         name = _activation_name(act)
         if name is None:
+            skipped[f"unsupported activation {type(act).__name__}"] += 1
             continue
         width = gl.in_features * (2 if is_gated_activation(name) else 1)
         if getattr(up, "output_size_per_partition", None) != width:
+            skipped[f"width mismatch for {name}"] += 1
             continue
         gl.pre_activation = name
         mlp.act_fn = _FusedActivation(act)
@@ -101,6 +105,8 @@ def fuse_activation_quantization(model):
 
     for (name, dtype), count in counts.items():
         logger.warning("GemLite fused activation quantization: %d x %s (%s)", count, name, dtype)
+    for reason, n in skipped.items():
+        logger.warning("GemLite skipped activation quantization fusion: %d x %s", n, reason)
     return counts
 
 
@@ -137,6 +143,8 @@ def fuse_rmsnorm_quantization(model):
     from gemlite.ptx.rmsnorm import MAX_K, RMSNORM_FORMATS
     from .input_quant import InputQuant, NormalizedInput
 
+    skipped_norms = Counter()
+
     def bind(owner, attr, consumers):
         norm = getattr(owner, attr, None)
         if not try_bind(owner, attr, norm, consumers):
@@ -155,28 +163,34 @@ def fuse_rmsnorm_quantization(model):
         for layer in consumers:
             if type(layer) not in (ColumnParallelLinear, MergedColumnParallelLinear,
                                    QKVParallelLinear, ReplicatedLinear):
+                skipped_norms[f"unsupported consumer type {type(layer).__name__}"] += 1
                 return False
             # Only replace it when every consumer can use this RMSNorm output.
             current = getattr(layer, "gemlite_input_quant", None)
             if current is not None and type(current) not in (InputQuant, NormalizedInput):
+                skipped_norms["consumer already has custom input quantizer"] += 1
                 return False
             gl = getattr(layer, "gemlite_linear", None)
             if not getattr(gl, "_ptx_meta", ()):
+                skipped_norms["non-PTX or unquantized consumer"] += 1
                 return False
             layout, _, k = gl._ptx_meta
             rule = BY_ID[layout].rule
             if (rule not in RMSNORM_FORMATS.values() or k != gl.in_features or k > MAX_K
                     or norm.weight.shape != (k,) or gl.W_q.device != norm.weight.device):
+                skipped_norms[f"unsupported format/K (K={k}, max={MAX_K})"] += 1
                 return False
             if rule is NVFP4:
                 # A shared producer can only emit one checkpoint calibration.
                 if (gl.input_meta_scale is None or not gl._frozen_calibration
                         or (scale is not None and not torch.equal(scale, gl.input_meta_scale))):
+                    skipped_norms["missing or mismatched NVFP4 calibration scale"] += 1
                     return False
                 scale = gl.input_meta_scale
             quantizers.append(NormalizedInput(rule))
         key = quantizers[0].key
         if any(q.key != key for q in quantizers):
+            skipped_norms["mixed consumer quantization formats"] += 1
             return False
         # Rebuild on weight reload so the wrapper uses the new calibration.
         offset = norm.unit_offset if isinstance(norm, _QuantizingRMSNorm) else type(norm) is GemmaRMSNorm
@@ -193,6 +207,9 @@ def fuse_rmsnorm_quantization(model):
     for layer in model.modules():
         children = frozenset(name for name, _ in layer.named_children())
         if not children or not (children <= _STANDARD_DECODER_CHILDREN):
+            if "self_attn" in children and "input_layernorm" in children:
+                extra = sorted(children - _STANDARD_DECODER_CHILDREN)
+                skipped_norms[f"non-standard decoder layer ({', '.join(extra[:3])})"] += 1
             continue
 
         if "self_attn" in children and "input_layernorm" in children:
@@ -231,6 +248,8 @@ def fuse_rmsnorm_quantization(model):
 
     if count:
         logger.warning("GemLite fused %d RMSNorm layers with PTX quantization", count)
+    for reason, n in skipped_norms.items():
+        logger.warning("GemLite skipped RMSNorm+PTX quantization fusion: %d x %s", n, reason)
     return count
 
 

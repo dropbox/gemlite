@@ -938,3 +938,64 @@ CUresult glptx_dense_submit(const void* packet, size_t size) {
     return glptx_dense_forward(a.plan,a.quant,a.stride,a.mode,a.x,a.b,a.sb,a.weight,
                                a.input_scale,a.alpha,a.out,a.scratch,a.bytes,a.stream);
 }
+
+#include "attention.h"
+
+int glptx_attn_open(const char* manifest_path, glptx_attn** out) {
+    return glptx_attn_open_tuned(manifest_path, nullptr, out);
+}
+
+int glptx_attn_open_tuned(const char* manifest_path, const char* mode, glptx_attn** out) {
+    return setup([&] {
+        require(out != nullptr, "Missing attention output handle");
+        *out = nullptr;
+        auto ptr = glptx_detail::open_attention_manifest(manifest_path, mode, false);
+        *out = ptr.release();
+    });
+}
+
+int glptx_attn_open_for_tuning(const char* manifest_path, const char* mode, glptx_attn** out) {
+    return setup([&] {
+        require(out != nullptr, "Missing attention output handle");
+        require(tune::mode(mode) != tune::Mode::Disabled, "Enable fast or max for attention retuning");
+        *out = nullptr;
+        auto ptr = glptx_detail::open_attention_manifest(manifest_path, mode, true);
+        *out = ptr.release();
+    });
+}
+
+int glptx_attn_set_autotune(glptx_attn* attn, const char* mode) {
+    return setup([&] {
+        require(attn != nullptr, "Missing PTX attention handle");
+        attn->options->policy.store(tune::mode(mode));
+    });
+}
+
+int glptx_attn_set_allocator(glptx_attn* attn, glptx_alloc_fn alloc, glptx_free_fn release) {
+    return setup([&] {
+        require(attn && alloc && release, "Missing PTX attention allocator callbacks");
+        std::scoped_lock guard(attn->writer, attn->options->allocator_mutex);
+        attn->options->alloc = alloc;
+        attn->options->release = release;
+    });
+}
+
+const char* glptx_attn_tuning_results(const glptx_attn* attn) {
+    static thread_local std::string result;
+    if (setup([&] {
+        result = (attn ? attn->tuner.results() : json::object()).dump();
+    })) return nullptr;
+    return result.c_str();
+}
+
+void glptx_attn_close(glptx_attn* attn) {
+    delete attn;
+}
+
+CUresult glptx_attn_submit(const void* packet, size_t size) {
+    if (!packet || size != sizeof(glptx_attn_args)) return CUDA_ERROR_INVALID_VALUE;
+    glptx_attn_args a;
+    std::memcpy(&a, packet, sizeof a);
+    if (!a.attn) return CUDA_ERROR_INVALID_VALUE;
+    return launch_checked([&] { return a.attn->launch(a); });
+}

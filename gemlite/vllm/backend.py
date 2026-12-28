@@ -104,6 +104,7 @@ _VLLM_ENV_DEFAULTS = {
     "VLLM_GEMLITE_USE_VLLM_QUANT": "0",
     "GEMLITE_GEMM_ORDERED_K": "0",
     "VLLM_GEMLITE_FUSE_RMSNORM_QUANT": "1",
+    "VLLM_GEMLITE_ATTENTION": "1",
     "VLLM_GEMLITE_ENABLE_LIST": "",
     "VLLM_GEMLITE_ONTHEFLY_QUANT": "",
     "VLLM_GEMLITE_SKIP_MODULES": "lm_head,visual,vision",
@@ -168,12 +169,12 @@ def _layer_skipped(prefix: str) -> bool:
     return is_layer_skipped(prefix, _SKIP_MODULES)
 
 
-def _ptx_compatible(layer, k_align: int) -> bool:
+def _ptx_incompatibility_reason(layer, k_align: int) -> str | None:
     if get_backend() != "ptx":
-        return True
+        return None
     dtype = getattr(layer, "params_dtype", None)
     if dtype is not None and dtype != torch.bfloat16:
-        return False
+        return f"params_dtype={dtype} (requires bfloat16)"
     n = getattr(layer, "output_size_per_partition", None)
     if n is None:
         n = getattr(layer, "output_size", None)
@@ -181,11 +182,25 @@ def _ptx_compatible(layer, k_align: int) -> bool:
     if k is None:
         k = getattr(layer, "input_size", None)
     if not (isinstance(n, int) and isinstance(k, int) and n > 0 and k > 0):
-        return False
+        return f"unknown layer shape (N={n}, K={k})"
     if n % 64 != 0:
-        return False
+        return f"output_size N={n} not divisible by 64"
     packed_k = ((k + k_align - 1) // k_align) * k_align
-    return n * packed_k < (1 << 31)
+    if n * packed_k >= (1 << 31):
+        return f"N*packed_K={n}*{packed_k} exceeds int32 indexing"
+    return None
+
+
+def _ptx_compatible(layer, k_align: int, prefix: str = "") -> bool:
+    reason = _ptx_incompatibility_reason(layer, k_align)
+    if reason is not None:
+        logger.warning(
+            "GemLite PTX GEMM skipped at %s (falling back to stock): %s",
+            prefix or "<unnamed>",
+            reason,
+        )
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -208,11 +223,15 @@ class GemliteFp8Config(Fp8Config):
         if _layer_skipped(prefix) or not (isinstance(method, Fp8LinearMethod)
                 and self.is_checkpoint_fp8_serialized):
             return method
-        if self._block_ok() and "A8W8_FP8_DYNAMIC" in _ENABLED and _ptx_compatible(layer, 128):
+        if self.weight_block_size is not None and not self._block_ok() and "A8W8_FP8_DYNAMIC" in _ENABLED:
+            logger.warning("GemLite FP8 block GEMM skipped at %s (falling back to stock): "
+                           "unsupported weight_block_size=%s (requires [%d, %d])",
+                           prefix, self.weight_block_size, BLOCK_QUANT_SIZE, BLOCK_QUANT_SIZE)
+        if self._block_ok() and "A8W8_FP8_DYNAMIC" in _ENABLED and _ptx_compatible(layer, 128, prefix):
             return GemliteFp8BlockLinearMethod(self)
         if (self.weight_block_size is None
                 and self.activation_scheme == "dynamic"):
-            if "A8W8_FP8_DYNAMIC" in _ENABLED and _ptx_compatible(layer, 32):
+            if "A8W8_FP8_DYNAMIC" in _ENABLED and _ptx_compatible(layer, 32, prefix):
                 return GemliteFp8PerTensorLinearMethod(self)
             if "A16W8_FP8" in _ENABLED and get_backend() != "ptx":
                 return GemliteFp8PerTensorLinearMethod(self, weight_only=True)
@@ -237,7 +256,7 @@ class GemliteModelOptNvFp4Config(ModelOptNvFp4Config):
                 and (not hasattr(self, "quant_method")
                      or self.quant_method == "NVFP4")
                 and "A4W4_NVFP_DYNAMIC" in _ENABLED
-                and _ptx_compatible(layer, 256)):
+                and _ptx_compatible(layer, 256, prefix)):
             return GemliteNvFp4LinearMethod(self, method)
         return method
 
@@ -249,7 +268,7 @@ if ModelOptMxFp8Config is not None:
             if (not _layer_skipped(prefix)
                     and "A8W8_MXFP_DYNAMIC" in _ENABLED and self.quant_method == "MXFP8"
                     and isinstance(method, ModelOptLinearMethod)
-                    and _ptx_compatible(layer, 64)):
+                    and _ptx_compatible(layer, 64, prefix)):
                 return GemliteMxFp8LinearMethod(self, method)
             return method
 
@@ -272,7 +291,7 @@ class GemliteCompressedTensorsConfig(CompressedTensorsConfig):
                 k_align = 64
             elif isinstance(scheme, GemliteCTW8A8Fp8):
                 k_align = 128 if scheme.weight_block_size is not None else 32
-            if k_align is not None and not _ptx_compatible(layer, k_align):
+            if k_align is not None and not _ptx_compatible(layer, k_align, prefix):
                 return CompressedTensorsConfig.get_quant_method(self, layer, prefix)
         return method
 
@@ -703,6 +722,32 @@ def _split_csv(val: str) -> list[str]:
     return [s.strip() for s in val.split(",") if s.strip()]
 
 
+def _register_ptx_attention() -> None:
+    try:
+        from .attention import (
+            install_gemlite_ptx_attention_auto_select,
+            register_gemlite_ptx_attention_backend,
+        )
+        register_gemlite_ptx_attention_backend()
+        ptx_active = (
+            os.environ.get("GEMLITE_BACKEND") == "ptx"
+            and (
+                os.environ.get("VLLM_GEMLITE_ENABLE", "0") != "0"
+                or bool(os.environ.get("VLLM_GEMLITE_ONTHEFLY_QUANT"))
+            )
+            and os.environ.get("VLLM_GEMLITE_ATTENTION", "1") != "0"
+        )
+        if ptx_active:
+            install_gemlite_ptx_attention_auto_select()
+        elif (
+            os.environ.get("GEMLITE_BACKEND") == "ptx"
+            and os.environ.get("VLLM_GEMLITE_ATTENTION", "1") == "0"
+        ):
+            logger.warning("GemLite PTX attention auto-selection disabled (VLLM_GEMLITE_ATTENTION=0)")
+    except Exception as e:
+        logger.debug("Skipping GEMLITE_PTX attention backend registration: %s", e)
+
+
 def patch_vllm() -> None:
     """Idempotent. Called from vllm/engine/__init__.py at import time."""
     global _APPLIED
@@ -713,6 +758,7 @@ def patch_vllm() -> None:
             from gemlite import set_backend
             set_backend(os.environ["GEMLITE_BACKEND"])
     _APPLIED = True
+    _register_ptx_attention()
 
     global _SKIP_MODULES
     skip_env = os.environ.get("VLLM_GEMLITE_SKIP_MODULES")

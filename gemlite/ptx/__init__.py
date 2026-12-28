@@ -117,6 +117,18 @@ def _driver():
     lib.glptx_has_quantizer.argtypes = [ptr]
     lib.glptx_can_fuse_alpha.argtypes = [ptr]
     lib.glptx_rmsnorm_submit.argtypes = [ptr, ct.c_size_t]
+    lib.glptx_attn_open.argtypes = [ct.c_char_p, ct.POINTER(ptr)]
+    lib.glptx_attn_open_tuned.argtypes = [ct.c_char_p, ct.c_char_p, ct.POINTER(ptr)]
+    lib.glptx_attn_open_for_tuning.argtypes = [ct.c_char_p, ct.c_char_p, ct.POINTER(ptr)]
+    lib.glptx_attn_set_autotune.argtypes = [ptr, ct.c_char_p]
+    lib.glptx_attn_set_allocator.argtypes = [ptr, type(_allocate_eviction), type(_release_eviction)]
+    lib.glptx_attn_tuning_results.argtypes = [ptr]
+    lib.glptx_attn_tuning_results.restype = ct.c_char_p
+    lib.glptx_attn_close.argtypes = [ptr]
+    lib.glptx_attn_close.restype = None
+    lib.glptx_attn_submit.argtypes = [ct.c_void_p, ct.c_size_t]
+    lib.glptx_attn_close.argtypes = [ptr]
+    lib.glptx_attn_submit.argtypes = [ptr, ct.c_size_t]
     lib.glptx_rmsnorm_quantize.argtypes = [
         ptr, ct.c_int, ct.c_int, ct.c_int, ct.c_float, *([ct.c_uint64] * 7), ptr,
     ]

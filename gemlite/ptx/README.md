@@ -115,6 +115,7 @@ Most users only need `GEMLITE_BACKEND=ptx` and `VLLM_GEMLITE_ENABLE=1` (plus `GE
 | `VLLM_GEMLITE_SKIP_MODULES` | `lm_head,visual,vision` | Comma-separated module name components kept on stock vLLM (vision modules are always skipped). |
 | `VLLM_GEMLITE_FUSE_ACT_QUANT` | `1` | Fuse dense MLP activations (`silu_and_mul`, `gelu_tanh_and_mul`, etc.) into `down_proj`’s quantization kernel to avoid a BF16 global-memory round-trip (`0` disables). |
 | `VLLM_GEMLITE_FUSE_RMSNORM_QUANT` | `1` | Fuse decoder `RMSNorm` (+ residual add) directly into the following linear’s PTX quantization kernel (`0` disables). |
+| `VLLM_GEMLITE_ATTENTION` | `1` | Auto-select the `GEMLITE_PTX` paged BF16 attention backend (`head_dim=128`, SM120a) for both target and DFlash drafter models when `--attention-backend` is not explicitly set (`0` disables auto-selection; explicit `--attention-backend` always overrides). |
 | `VLLM_GEMLITE_USE_VLLM_QUANT` | `0` | Debug/fallback flag: set to `1` to use vLLM’s stock activation quantizers instead of GemLite’s native PTX quantizers (also disables RMSNorm fusion). |
 
 [Kernel cards and benchmarks](kernels/sm_120a/README.md) · [vLLM integration](../vllm/README.md)
