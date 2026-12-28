@@ -23,42 +23,42 @@
       "max_k": 4096,
       "threads": 128,
       "shared_bytes": 4096,
-      "body_sha256": "9a113aaf579cfb94b5eba9020fbaa9ac06aca543f7feebb63724b3c5203699ad"
+      "body_sha256": "a39acdfa6b7f0b2745426b618e3d6b6bd66e94d5cdaa67d9c0982ce57efe0058"
     },
     {
       "file": "rmsnorm_act_quant_1x8192_v1.ptx",
       "max_k": 8192,
       "threads": 256,
       "shared_bytes": 8192,
-      "body_sha256": "42be1d97a8b7087b6b3ab9b6f5845f87093aad885e24199e2c2e59100ae04d01"
+      "body_sha256": "4231a2fc1120390e1720faf73abf089884c7c5eb47a16ef12999bf7df8a4b04a"
     },
     {
       "file": "rmsnorm_act_quant_1x8192_v2.ptx",
       "max_k": 8192,
       "threads": 512,
       "shared_bytes": 16384,
-      "body_sha256": "a03462c446ecd23d677fc08cde70fb0f9efa8bffd770d2a0f18a6fd58d6bfe21"
+      "body_sha256": "e914ce1d14bf953a6be49cea5aa94a552ed72fa282147e7b2dd5036591509276"
     },
     {
       "file": "rmsnorm_act_quant_1x16384.ptx",
       "max_k": 16384,
       "threads": 512,
       "shared_bytes": 16384,
-      "body_sha256": "38afd3fa7fe88b3a7899531b7896d5d6b656a16c73803967982c7a1511e0ce0f"
+      "body_sha256": "e965f26c2503cb9c467c3992c98eb1a2428b008fbf203bcfb8c89507098e680a"
     },
     {
       "file": "rmsnorm_act_quant_1x32768.ptx",
       "max_k": 32768,
       "threads": 1024,
       "shared_bytes": 32768,
-      "body_sha256": "f4773c191d031e2453f6d55a2a4f7813287cdb74ecc5f61b895d54b683e31992"
+      "body_sha256": "e6a06f0b654cc146c2636587f1c26128bbc3f6469976b3b2c6ad57abdba68006"
     },
     {
       "file": "rmsnorm_act_quant_1x8192_v3.ptx",
       "max_k": 8192,
       "threads": 1024,
       "shared_bytes": 256,
-      "body_sha256": "3e701ca085373641fc9f665656785445fa27ecef8c19e25f8ecc1d145d1bbc70",
+      "body_sha256": "2f5e4ad8c6f13123132354316f324ce0405a71fe01929950ffa2ab46798d10a2",
       "hand_tuned": true
     },
     {
@@ -67,7 +67,7 @@
       "shared_bytes": 2176,
       "max_k": 8192,
       "max_m": 1,
-      "body_sha256": "93cd36e6ef326097f0fe47480c891fe0c07d6376e80e9ddd2e06acc43409f4cc",
+      "body_sha256": "4745ef53d5a01935eb309c2de3252c0c1370816982ee6caab51f5a5eebe04b5d",
       "min_k": 2048,
       "hand_tuned": true
     },
@@ -81,7 +81,7 @@
       "min_m": 2,
       "max_m": 16,
       "hand_tuned": true,
-      "body_sha256": "369d35a3199d2e90c099db64e3a6389e42f314a063ba44b3ea60d1db4b3db24a"
+      "body_sha256": "5edf1592bf70e3a816f18381372ae221a53c009ce2fbc20db19477f6e36d1a79"
     }
   ],
   "dispatch_profiles": [

@@ -21,6 +21,9 @@ from .packing import FORMATS, FP8_CHANNEL, FP8_BLOCK, MXFP4, MXFP8, NVFP4, PACKE
 
 
 KERNELS = Path(__file__).parent / "kernels"
+# Resolve once before creating plans or tracing a model. Activation-only
+# dispatchers and weight packing do not select a GEMM profile.
+GEMM_ORDERED_K = os.getenv("GEMLITE_GEMM_ORDERED_K", "0") == "1"
 
 _dispatches = weakref.WeakSet()
 # Own launch templates only while hot. Dispatches retain bucket winners
@@ -65,6 +68,16 @@ def _cache_plan(plans, key, plan):
 @ct.CFUNCTYPE(ct.c_uint64, ct.c_size_t, ct.c_void_p, ct.c_int)
 def _allocate_eviction(size, stream, device):
     try:
+        if _autotune == "max":
+            # Max tuning adds independent layers one at a time. Decline requests
+            # that cannot fit before the allocator starts flushing its cache.
+            free, total = torch.cuda.mem_get_info(device)
+            stats = torch.cuda.memory_stats(device)
+            reserved = stats.get("reserved_bytes.all.current", 0)
+            active = stats.get("active_bytes.all.current", 0)
+            limit = int(total * torch.cuda.memory.get_per_process_memory_fraction(device))
+            if size > min(free + reserved, limit) - active:
+                return 0
         return torch.cuda.caching_allocator_alloc(size, device=device, stream=stream or 0)
     except RuntimeError:
         return 0
@@ -389,7 +402,7 @@ def _check_output_storage(out, *inputs):
 
 
 class Plan:
-    def __init__(self, path, m, n, k, device, *, retune=False, ordered=False):
+    def __init__(self, path, m, n, k, device, *, retune=False, ordered=GEMM_ORDERED_K):
         self.lib = _driver()
         self.m, self.n, self.k, self.device = m, n, k, device
         with torch.cuda.device(device):
@@ -565,15 +578,16 @@ set_autotune(os.getenv("GEMLITE_PTX_AUTOTUNE", "fast"))
 def _load_packer(path, n, k, device):
     if any(not 0 < dim < 2**31 for dim in (n, k)):
         raise ValueError("Expected positive int32 dimensions")
-    return _cached_plan(path, None, n, k, device)
+    return _cached_plan(path, None, n, k, device, ordered=False)
 
 
-def load(path, m, n, k, *, device=None, retune=False, ordered=False):
+def load(path, m, n, k, *, device=None, retune=False, ordered=GEMM_ORDERED_K):
     """Load a trusted manifest or PTX. Pass None for the configured manifest.
 
     retune=True creates an isolated, exact-M dispatch for offline measurement.
     Both dense and activation calls bypass saved and in-process choices.
-    ordered=True restricts GEMM to the ordered K profile of a bundled manifest.
+    ordered defaults to GEMLITE_GEMM_ORDERED_K (off). Pass True to require
+    the ordered_k profile of a dense manifest, or False for all compatible kernels.
     """
     device = _cuda_device(device)
     if any(not 0 < dim < 2**31 for dim in (m, n, k)):

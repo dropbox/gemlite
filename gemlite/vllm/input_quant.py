@@ -23,7 +23,7 @@ def _gemm_out(out: Tensor, a: Tensor, b: Tensor, sa: Tensor, sb: Tensor, alpha: 
     """Write the prequantized GEMM directly into the caller's BF16 output."""
     if not ordered and not swizzled:
         from gemlite.ptx.linear import prequantized
-        prequantized(source, n, k, a, b, sa, sb, alpha, out=out)
+        prequantized(source, n, k, a, b, sa, sb, alpha, ordered=ordered, out=out)
         return
     m = a.size(0)
     large = m * max(n, k) >= 2**31
@@ -45,7 +45,7 @@ def _gemm_out(out: Tensor, a: Tensor, b: Tensor, sa: Tensor, sb: Tensor, alpha: 
         plan(a, b, sa, sb, alpha, out=out)
 
 
-def _gemm(a, b, sa, sb, alpha, source, n, k, swizzled, ordered):
+def _gemm(a, b, sa, sb, alpha, source, n, k, swizzled, ordered=ptx.GEMM_ORDERED_K):
     # Expose the allocation to Inductor, as vLLM does for CUTLASS. This affects
     # how it tiles consumers of the QKV buffer, including rotary embeddings.
     out = a.new_empty((a.size(0), n), dtype=torch.bfloat16)
@@ -72,11 +72,9 @@ class NormalizedInput(torch.nn.Module):
         _, n, k = gl._ptx_meta
         a = qa.data.view(-1, qa.data.size(-1))
         if torch.compiler.is_compiling():
-            y = _gemm(a, gl.W_q, qa.scale, gl.scales, gl.alpha, self.source, n, k,
-                      swizzled=False, ordered=gl._ptx_ordered)
+            y = _gemm(a, gl.W_q, qa.scale, gl.scales, gl.alpha, self.source, n, k, swizzled=False)
         else:
-            y = self._submit(self.source, n, k, a, gl.W_q, qa.scale, gl.scales, gl.alpha,
-                             ordered=gl._ptx_ordered)
+            y = self._submit(self.source, n, k, a, gl.W_q, qa.scale, gl.scales, gl.alpha)
         return y.view(*qa.orig_shape[:-1], n)
 
 
@@ -124,5 +122,5 @@ class InputQuant(torch.nn.Module):
                 a, sa = mxfp8_e4m3_quantize(x, is_sf_swizzled_layout=True)
             else:
                 a, sa = self.fp8(x)
-        out = _gemm(a.view(-1, a.size(-1)), gl.W_q, sa, gl.scales, gl.alpha, self.source, n, k, swizzled, ordered=True)
+        out = _gemm(a.view(-1, a.size(-1)), gl.W_q, sa, gl.scales, gl.alpha, self.source, n, k, swizzled)
         return out.view(*shape[:-1], n)

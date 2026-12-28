@@ -240,7 +240,7 @@ def test_compiled_ptx_gemm_output(ordered):
     from gemlite.ptx.packing import FP8_CHANNEL
     from gemlite.vllm.input_quant import _gemm, _gemm_out
 
-    # Exercise both the native and DFlash paths with a symbolic row count.
+    # Exercise the default and explicitly ordered GEMM profiles with a symbolic row count.
     n, k = 256, 512
     b = torch.ones((n, k), device="cuda").to(torch.float8_e4m3fn)
     sb = torch.ones((n, 1), device="cuda")

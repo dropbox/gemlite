@@ -4,9 +4,9 @@
 
 The kernel normalizes each BF16 row, then quantizes it to E4M3 with one FP32 scale per row.
 
-`z = x + residual`, `h = z / sqrt(mean(z²) + ε)`, `s = max(amax(abs(y)) / 448, 1e-6)`, `q = E4M3(y / s)`.
+`z = x + residual`, `h = z / sqrt(mean(z²) + ε)`, `s = max(amax(abs(u)) / 448, floor)`, `q = E4M3(y / s)`.
 
-Standard RMSNorm uses `y = BF16(BF16(h) × weight)`. Unit offset uses `y = BF16(h × (1 + weight))`. Without a residual, `z = x`. With a residual the kernel also returns `BF16(z)`.
+Standard RMSNorm uses `u = y = BF16(BF16(h) × weight)` and `floor = 1e-6`. With a unit offset, compute `u = h × (1 + weight)` in FP32 for the row maximum, then use `y = BF16(u)` for conversion and `floor = 1 / (512 × 448)`. Without a residual, `z = x`. With a residual the kernel also returns `BF16(z)`.
 
 ## Tensor layout
 

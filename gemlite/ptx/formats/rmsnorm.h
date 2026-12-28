@@ -37,9 +37,32 @@ struct Quant {
                s.stride == s.k && unsigned(s.k) >= min_k && unsigned(s.k) <= width && s.k % consumer.k_alignment == 0 &&
                int64_t(s.m) * s.k <= INT32_MAX;
     }
-    bool valid(const ActivationKey&, const QuantArgs& a) const {
-        return a.gamma && bool(a.meta) == bool(consumer.has_alpha) && !(a.meta & 3) &&
-               !((a.x | a.gamma | a.out | a.scales | a.residual | a.updated) & 15);
+    bool valid(const ActivationKey& s, const QuantArgs& a) const {
+        if (!a.gamma || bool(a.meta) != bool(consumer.has_alpha) || (a.meta & 3) ||
+            ((a.x | a.gamma | a.out | a.scales | a.residual | a.updated) & 15) ||
+            int64_t(s.m) * s.k > INT32_MAX) return false;
+        // Disjoint byte ranges, except for the explicit in-place residual.
+        const size_t elements = size_t(s.m) * s.k;
+        const size_t rows = layout.scale_row_multiple;
+        const size_t padded = (s.m + rows - 1) / rows * rows;
+        struct Range { CUdeviceptr ptr; size_t bytes; };
+        const Range buffers[] = {
+            {a.x, elements * 2}, {a.gamma, size_t(s.k) * 2},
+            {a.out, elements * layout.activation_bits / 8}, {a.scales, padded * layout.scale_bytes(s.k)},
+            {a.meta, sizeof(float)}, {a.residual, elements * 2},
+            {a.updated == a.residual ? 0 : a.updated, elements * 2},
+        };
+        for (size_t i = 1; i < std::size(buffers); ++i) {
+            const auto& x = buffers[i];
+            if (!x.ptr) continue;
+            for (size_t j = 0; j < i; ++j) {
+                const auto& y = buffers[j];
+                if (!y.ptr) continue;
+                const bool overlap = x.ptr < y.ptr ? y.ptr - x.ptr < x.bytes : x.ptr - y.ptr < y.bytes;
+                require(!overlap, "RMSNorm buffers overlap");
+            }
+        }
+        return true;
     }
     bool can_fuse(ShapeActivationQuant, int, CUdeviceptr, CUdeviceptr) const { return false; }
     size_t output_bytes(size_t k) const { return k * layout.activation_bits / 8 + layout.scale_bytes(k); }

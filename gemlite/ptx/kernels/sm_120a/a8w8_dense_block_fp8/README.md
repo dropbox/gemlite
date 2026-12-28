@@ -54,6 +54,8 @@ The packer transposes only the scale grid. Each scale covers up to 128 output ch
 | [gemm_streamk_128x128x128_v2.ptx](gemm_streamk_128x128x128_v2.ptx) | Hybrid Stream-K, full CTA waves then a split tail, groups of 8 tiles along M | — |
 | [gemm_128x128x128_v5.ptx](gemm_128x128x128_v5.ptx) | 3-stage TMA, combined FP32 scales, groups of 32 tiles along M | — |
 | [gemm_128x128x128_v6.ptx](gemm_128x128x128_v6.ptx) | 3-stage TMA, fixed stage offsets and interleaved FP32 scale application | — |
+| [gemm_128x128x128_v7.ptx](gemm_128x128x128_v7.ptx) | Persistent 2-stage TMA, dedicated epilogue staging, groups of 32 tiles along M | — |
+| [gemm_128x128x128_v8.ptx](gemm_128x128x128_v8.ptx) | Persistent 2-stage TMA, dedicated epilogue staging, groups of 16 tiles along M | — |
 
 ## M bucketing
 

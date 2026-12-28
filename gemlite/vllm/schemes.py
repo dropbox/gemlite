@@ -118,43 +118,22 @@ def _resolve_group_size(cfg, K: int) -> int:
     return K if not gs or gs == -1 else gs
 
 
-def _ptx_input_policy(gl):
-    """Select input quantization and GEMM order independently at load time."""
-    if not getattr(gl, "_ptx_meta", ()):
-        return False, False
-    from vllm import config
-    from gemlite.ptx.packing import BY_ID, FP8_BLOCK, FP8_CHANNEL, MXFP8, NVFP4
-
-    current = getattr(config, "get_current_vllm_config_or_none", None)
-    spec = getattr(current(), "speculative_config", None) if current else None
-    dflash = getattr(spec, "method", None) == "dflash"
-    rule = BY_ID[gl._ptx_meta[0]].rule
-    ordered = dflash and rule in (FP8_BLOCK, FP8_CHANNEL, MXFP8, NVFP4)
-    setting = os.getenv("VLLM_GEMLITE_USE_VLLM_QUANT", "auto")
-    if setting == "auto":
-        use_vllm = ordered and (rule is not NVFP4 or gl.input_meta_scale is not None)
-    else:
-        use_vllm = setting == "1"
-    return use_vllm, ordered
-
-
 def _attach(layer, gl, cleanup):
     """Set gemlite_linear, drop the stock tensors, empty cache, save autotune."""
     layer.gemlite_linear = gl
-    use_vllm, gl._ptx_ordered = _ptx_input_policy(gl)
-    if use_vllm:
+    if getattr(gl, "_ptx_meta", ()) and os.getenv("VLLM_GEMLITE_USE_VLLM_QUANT") == "1":
         from .input_quant import InputQuant
         layer.gemlite_input_quant = InputQuant(gl)
         layer.requires_unquantized_input = bool(layer.gemlite_input_quant.padding)
         layer._input_quant_key = layer.gemlite_input_quant.key
         layer._input_scale_layout = None
     else:
+        # Weight reload can replace a layer that previously used a quantizer.
+        layer.gemlite_input_quant = None
         layer.requires_unquantized_input = True
         if hasattr(layer, "_input_quant_key"):
             layer._input_quant_key = None
     clear_layer_attrs(layer, cleanup)
-    torch.cuda.empty_cache()
-    save_cache()
 
 
 def _build_hqq_int(*, bits: int, W_q, scales, zeros, device, dtype):
@@ -600,8 +579,10 @@ class GemliteCTW4A4Fp4(GemliteCTApplyMixin, CompressedTensorsW4A4Fp4):
             meta_scale=_scalar_max_fp32(layer.weight_global_scale),
             packed=True,
         )
-        gl._set_nvfp4_input_scale(_scalar_max_fp32(layer.input_global_scale))
-        gl._frozen_calibration = True
+        ig = getattr(layer, "input_global_scale", None)
+        if ig is not None:
+            gl._set_nvfp4_input_scale(_scalar_max_fp32(ig))
+            gl._frozen_calibration = True
         # Drop the loader's unused kernel so vLLM reports the active scheme.
         self.kernel = None
         _attach(layer, gl, ("weight_packed", "weight_scale",
@@ -753,8 +734,7 @@ class GemliteGGUFLinearMethod(GemliteApplyMixin, GGUFLinearMethod):
         # tracing the embedding layer; setting it to None triggers
         # copy_misaligned_inputs -> AssertionError during profile_run. Costs
         # ~weight_size VRAM until model init completes.
-        torch.cuda.empty_cache()
-        save_cache()
+
 
     @staticmethod
     def _collect_shards(qweight, qw_type):

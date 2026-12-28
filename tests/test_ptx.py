@@ -164,6 +164,11 @@ class TestPTX(unittest.TestCase):
         x[:, 128:256] = 224
         x[0] = 0
         padded = torch.nn.functional.pad(x.float(), (0, 7))
+        # Adjacent row views may overlap even when the base pointers differ.
+        rows = padded.bfloat16()
+        with self.assertRaisesRegex(RuntimeError, "overlap"):
+            ptx.rmsnorm_quantize(rows[:-1], torch.ones_like(rows[0]), residual=rows[1:], inplace=True)
+
         for rule, block in ((ptx.FP8_CHANNEL, False), (ptx.FP8_BLOCK, True)):
             manifest = ptx.manifest_path(rule.bundle)
             plan = ptx.load(manifest, m, n, k)
@@ -177,6 +182,17 @@ class TestPTX(unittest.TestCase):
             self.assertTrue(torch.all(q.float() == 448))
             torch.testing.assert_close(s, torch.full_like(s, 2 / 448))
 
+            if not block:
+                # An FP32 peak and BF16-rounded numerator put column 1 below the E4M3 midpoint.
+                row.fill_(1)
+                row[0].zero_()
+                gamma.fill_(1 / 256)
+                gamma[0] = 243 / 512
+                q, s = ptx.rmsnorm_quantize(row, gamma, 1e-5, format="fp8_channel", unit_offset=True)
+                peak = (1 + 243 / 512) / (1 + 1e-5) ** 0.5
+                torch.testing.assert_close(s[1:], torch.full_like(s[1:], peak / 448), rtol=2e-6, atol=0)
+                self.assertEqual(s[0].item(), torch.tensor(1 / (448 * 512)).item())
+                self.assertTrue(torch.all(q.float()[1:, 1] == 288))
             sw = torch.arange(1, 7 if block else n + 1, device="cuda").float().view(-1, 3 if block else 1)
             b, sb = ptx.prepare_weights(plan, w, sw)
             a, sa, _ = plan.quantize(x)

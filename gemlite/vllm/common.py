@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Iterable, Optional, Sequence
 
 import torch
@@ -16,7 +17,7 @@ from vllm.model_executor.layers.quantization.base_config import QuantizationConf
 
 logger = logging.getLogger(__name__)
 
-CACHE_FILE = "/tmp/gemlite_cache.json"
+CACHE_FILE = os.getenv("GEMLITE_CACHE_FILE", "/tmp/gemlite_cache.json")
 DEFAULT_FP8 = torch.float8_e4m3fnuz if IS_HIP else torch.float8_e4m3fn
 
 
@@ -32,10 +33,22 @@ def load_cache() -> None:
 
 def save_cache() -> None:
     import gemlite
+    import tempfile
+    tmp = None
     try:
-        gemlite.cache_config(CACHE_FILE)
+        parent = os.path.dirname(os.path.abspath(CACHE_FILE)) or "/tmp"
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".gemlite_cache.", suffix=".tmp", dir=parent)
+        os.close(fd)
+        gemlite.cache_config(tmp)
+        os.replace(tmp, CACHE_FILE)
+        tmp = None
     except Exception:
-        pass
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 # --- layer helpers ----------------------------------------------------------
@@ -79,18 +92,10 @@ class GemliteCTApplyMixin:
 
 
 class GemliteLinearMethod(GemliteApplyMixin, LinearMethodBase):
-    """Base. Schemes attach `layer.gemlite_linear` and call `_finalize`."""
+    """Shared base for GemLite linear methods."""
 
     def __init__(self, quant_config: Optional[QuantizationConfig] = None):
         self.quant_config = quant_config
-
-    def _finalize(self, layer, gl) -> None:
-        layer.gemlite_linear = gl
-        layer.requires_unquantized_input = True
-        if hasattr(layer, "_input_quant_key"):
-            layer._input_quant_key = None
-        torch.cuda.empty_cache()
-        save_cache()
 
 
 class StockWrappedGemliteMethod(GemliteLinearMethod):

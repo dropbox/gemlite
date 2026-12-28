@@ -108,8 +108,8 @@ def rmsnorm_quantize(x, weight, epsilon=1e-6, *, format="fp8_channel", input_sca
     layout = _RMS_LAYOUTS.get(format)
     if layout is None:
         raise ValueError(f"Unknown RMSNorm quantization format {format}")
-    if not x.is_cuda or x.dtype != torch.bfloat16 or x.ndim < 1 or not x.is_contiguous():
-        raise ValueError("RMSNorm expects contiguous BF16 CUDA activations")
+    if not x.is_cuda or x.dtype != torch.bfloat16 or x.ndim < 1:
+        raise ValueError("RMSNorm expects BF16 CUDA activations")
     k = x.shape[-1]
     if not 0 < x.numel() < 2**31 or k > MAX_K or k % layout.k_alignment:
         raise ValueError(f"RMSNorm requires K <= {MAX_K} divisible by {layout.k_alignment}")
@@ -124,6 +124,8 @@ def rmsnorm_quantize(x, weight, epsilon=1e-6, *, format="fp8_channel", input_sca
         if tensor is not None and (tensor.shape != shape or tensor.device != x.device or
                                    tensor.dtype != x.dtype or not tensor.is_contiguous()):
             raise ValueError("RMSNorm requires matching BF16 weight[K] and optional residual shaped like X")
+    if not x.is_contiguous():
+        x = x.contiguous()
     if inplace:
         if residual is None:
             raise ValueError("In-place RMSNorm requires a residual")

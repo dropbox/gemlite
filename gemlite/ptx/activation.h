@@ -143,10 +143,6 @@ struct glptx_quant {
         if (auto* hit = selected.find(key, mode)) return hit;
         auto group = key;
         group.m = buckets(key.m);
-        if (group.m != key.m) {
-            for (const auto& v : kernels)
-                if (v->supports(group) != v->supports(key)) group.m = key.m;
-        }
         // Dynamic scaling rereads X after amax. A second static pack
         // also needs room for the packed output and scales.
         const size_t row = size_t(key.stride) * sizeof(uint16_t);
@@ -157,6 +153,14 @@ struct glptx_quant {
             const auto row_bytes = input_row + (key.dynamic ? 0 : output_row);
             const int last_fit = (tuner.options->l2_bytes - 1) / row_bytes;
             group.m = key.m <= last_fit ? std::min(group.m, last_fit) : std::max(group.m, last_fit + 1);
+        }
+        // The L2 split can move the representative across a variant boundary.
+        if (group.m != key.m) {
+            for (const auto& v : kernels)
+                if (v->supports(group) != v->supports(key)) {
+                    group.m = key.m;
+                    break;
+                }
         }
         // Cache the actual M as well as the measured bucket. A capture may
         // reuse a resident choice but must never trigger tuning or a load.

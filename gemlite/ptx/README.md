@@ -65,6 +65,13 @@ and loads the requested operation’s manifest.
    Bucketing groups similar shapes for selection. The launch uses the actual shape.
 3. If there’s no match, apply the policy below. A single eligible kernel skips timing.
 
+By default (`GEMLITE_GEMM_ORDERED_K=0`), all compatible GEMM variants are eligible.
+Set `GEMLITE_GEMM_ORDERED_K=1` before importing GemLite to restrict selection to
+the manifest’s `ordered_k` profile. This avoids splitting the K reduction across
+workers and can reduce throughput. Each dense manifest in use must provide that
+profile. For a single plan, `ptx.load(..., ordered=True)` or `ordered=False`
+overrides the default.
+
 ## Autotuning
 
 | `gemlite.set_autotune(...)` | On a miss |

@@ -539,7 +539,6 @@ class GemLiteLinearTriton(torch.nn.Module):
 
         #Default forward
         # Empty for Triton, (layout ID, N, packed K) for PTX.
-        self._ptx_ordered = False
         self._ptx_meta = ()
         self.pre_activation = "none"
         self.forward = self.forward_auto_no_warmup
@@ -1093,8 +1092,7 @@ class GemLiteLinearTriton(torch.nn.Module):
         params, buffers = self._parameters, self._buffers
         return _ptx_linear.forward(x, params["W_q"], params["scales"], params["bias"],
                                    params["meta_scale"], buffers["input_meta_scale"], self._calibrated_alpha(),
-                                   layout, n, k, self.in_features, self.pre_activation, self._ptx_cache,
-                                   ordered=self._ptx_ordered)
+                                   layout, n, k, self.in_features, self.pre_activation, self._ptx_cache)
 
     #Return the main arguments
     def get_tensor_args(self):

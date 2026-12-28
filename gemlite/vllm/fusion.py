@@ -3,6 +3,7 @@
 
 from collections import Counter
 from functools import wraps
+import inspect
 import logging
 import os
 
@@ -17,15 +18,23 @@ from gemlite.triton_kernels.utils import is_gated_activation
 
 logger = logging.getLogger(__name__)
 
-# Only direct, single-consumer activation -> down projection paths. Do not
-# infer data flow from attribute names in arbitrary models or routed experts.
-_DENSE_MLPS = {
-    "muse_glimmer.MuseGlimmerMLP", "llama.LlamaMLP", "mistral.MistralMLP",
-    "qwen2.Qwen2MLP", "qwen3.Qwen3MLP", "qwen3_moe.Qwen3MoeMLP",
-    "gemma2.Gemma2MLP", "gemma3.Gemma3MLP", "gemma4.Gemma4MLP",
-    "nemotron_h.NemotronHMLP", "nemotron_h.common.model.NemotronHMLP",
-    "deepseek_v2.DeepseekV2MLP", "nemotron.NemotronMLP", "nemotron_nas.DeciLMMLP",
-}
+# Direct single-consumer dense MLP blocks (no routers, experts, convs, or wrappers).
+_DENSE_MLP_CHILDREN = (
+    frozenset({"gate_up_proj", "act_fn", "down_proj"}),
+    frozenset({"up_proj", "act_fn", "down_proj"}),
+)
+_SPLIT_MLP_CHILDREN = frozenset({"gate_proj", "up_proj", "act_fn", "down_proj"})
+
+# Standard transformer decoder blocks where norms feed directly into self_attn / mlp.
+_STANDARD_DECODER_CHILDREN = frozenset({
+    "self_attn",
+    "mlp",
+    "input_layernorm",
+    "post_attention_layernorm",
+    "pre_feedforward_layernorm",
+    "post_feedforward_layernorm",
+})
+_CROSS_ATTN_PARAMS = frozenset({"target_hidden", "encoder_hidden_states", "context_hidden"})
 
 
 def _activation_name(act):
@@ -56,30 +65,15 @@ class _FusedActivation(nn.Identity):
 def fuse_activation_quantization(model):
     counts = Counter()
     for mlp in model.modules():
-        cls = type(mlp)
-        module = cls.__module__
-        if not module.startswith(("vllm.model_executor.models.", "vllm.models.")):
+        children = frozenset(name for name, _ in mlp.named_children())
+        if children not in _DENSE_MLP_CHILDREN:
             continue
-        module = module.removeprefix("vllm.model_executor.models.").removeprefix("vllm.models.")
-        key = f"{module}.{cls.__name__}"
-        if key == "bert.BertLayer":
-            owner, attr = mlp.intermediate, "intermediate_act_fn"
-            up, down = owner.dense, mlp.output.dense
-        elif key in _DENSE_MLPS:
-            owner, attr = mlp, "act_fn"
-            up = getattr(mlp, "gate_up_proj", None)
-            if up is None:
-                up = getattr(mlp, "up_proj", None)
-            down = getattr(mlp, "down_proj", None)
-        else:
-            continue
-
-        act = getattr(owner, attr, None)
-        if act is None:
-            continue
+        up = mlp.gate_up_proj if "gate_up_proj" in children else mlp.up_proj
+        down = mlp.down_proj
+        act = mlp.act_fn
         if isinstance(act, _FusedActivation):
             act = act.original
-            setattr(owner, attr, act)
+            mlp.act_fn = act
         # Keep TP reductions, bias and quantization routing on the original
         # linear. Wrappers such as LoRA may also require the activated tensor.
         if type(down) is not RowParallelLinear or not down.input_is_parallel:
@@ -102,7 +96,7 @@ def fuse_activation_quantization(model):
         if getattr(up, "output_size_per_partition", None) != width:
             continue
         gl.pre_activation = name
-        setattr(owner, attr, _FusedActivation(act))
+        mlp.act_fn = _FusedActivation(act)
         counts[(name, gl.input_dtype.name)] += 1
 
     for (name, dtype), count in counts.items():
@@ -116,7 +110,7 @@ class _QuantizingRMSNorm(nn.Module):
     def __init__(self, norm, consumer, unit_offset, input_scale):
         super().__init__()
         self.weight = norm.weight
-        self.epsilon = norm.variance_epsilon
+        self.variance_epsilon = norm.variance_epsilon
         self.key = consumer.key
         self.format = consumer.format
         self.register_buffer("input_scale", input_scale, persistent=False)
@@ -126,21 +120,15 @@ class _QuantizingRMSNorm(nn.Module):
         from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivation
         from gemlite.ptx import rmsnorm_quantize
 
-        # Glimmer calls both norms with x alone and saves cloned draft states.
-        # Gemma 4 may retain the incoming residual as an auxiliary hidden
-        # state. Its post-attention norm result is dead after this add.
-        # Put the sum there and return it as the new residual.
-        if residual is not None:
-            x, residual = residual, x
-        result = rmsnorm_quantize(x, self.weight, self.epsilon, format=self.format,
+        result = rmsnorm_quantize(x, self.weight, self.variance_epsilon, format=self.format,
                                   input_scale=self.input_scale, unit_offset=self.unit_offset,
-                                  residual=residual, inplace=residual is not None)
+                                  residual=residual, inplace=False)
         qa = QuantizedActivation(result[0], result[1], x.dtype, x.shape, self.key)
         return qa if residual is None else (qa, result[2])
 
 
 def fuse_rmsnorm_quantization(model):
-    """Only fuse known decoder edges where every reader accepts the same packed data."""
+    """Fuse direct RMSNorm -> PTX linear edges in standard transformer decoder blocks."""
     from vllm.model_executor.layers.layernorm import GemmaRMSNorm, RMSNorm
     from vllm.model_executor.layers.linear import (
         ColumnParallelLinear, MergedColumnParallelLinear, QKVParallelLinear, ReplicatedLinear,
@@ -151,7 +139,14 @@ def fuse_rmsnorm_quantization(model):
 
     def bind(owner, attr, consumers):
         norm = getattr(owner, attr, None)
-        if type(norm) not in (GemmaRMSNorm, RMSNorm) or norm.weight.dtype != torch.bfloat16:
+        if not try_bind(owner, attr, norm, consumers):
+            if isinstance(norm, _QuantizingRMSNorm):
+                raise ValueError(f"Reloaded {attr} no longer supports fused RMSNorm quantization")
+            return False
+        return True
+
+    def try_bind(owner, attr, norm, consumers):
+        if type(norm) not in (GemmaRMSNorm, RMSNorm, _QuantizingRMSNorm) or norm.weight.dtype != torch.bfloat16:
             return False
         if getattr(norm, "variance_size_override", None) or not getattr(norm, "has_weight", True):
             return False
@@ -161,10 +156,9 @@ def fuse_rmsnorm_quantization(model):
             if type(layer) not in (ColumnParallelLinear, MergedColumnParallelLinear,
                                    QKVParallelLinear, ReplicatedLinear):
                 return False
-            # DFlash may have installed our generic quantizer at weight load.
             # Only replace it when every consumer can use this RMSNorm output.
             current = getattr(layer, "gemlite_input_quant", None)
-            if current is not None and type(current) is not InputQuant:
+            if current is not None and type(current) not in (InputQuant, NormalizedInput):
                 return False
             gl = getattr(layer, "gemlite_linear", None)
             if not getattr(gl, "_ptx_meta", ()):
@@ -184,7 +178,9 @@ def fuse_rmsnorm_quantization(model):
         key = quantizers[0].key
         if any(q.key != key for q in quantizers):
             return False
-        setattr(owner, attr, _QuantizingRMSNorm(norm, quantizers[0], type(norm) is GemmaRMSNorm, scale))
+        # Rebuild on weight reload so the wrapper uses the new calibration.
+        offset = norm.unit_offset if isinstance(norm, _QuantizingRMSNorm) else type(norm) is GemmaRMSNorm
+        setattr(owner, attr, _QuantizingRMSNorm(norm, quantizers[0], offset, scale))
         for layer, quant in zip(consumers, quantizers):
             # Only the paired RMSNorm emits GemLite's native scale layout.
             # Do not advertise it as a general vLLM producer capability.
@@ -195,18 +191,44 @@ def fuse_rmsnorm_quantization(model):
 
     count = 0
     for layer in model.modules():
-        cls = type(layer)
-        name = f"{cls.__module__}.{cls.__name__}"
-        if name not in ("vllm.model_executor.models.muse_glimmer.MuseGlimmerDecoderLayer",
-                        "vllm.model_executor.models.gemma4.Gemma4DecoderLayer"):
+        children = frozenset(name for name, _ in layer.named_children())
+        if not children or not (children <= _STANDARD_DECODER_CHILDREN):
             continue
-        attn = layer.self_attn
-        q = attn.q_proj if getattr(attn, "is_kv_shared_layer", False) else attn.qkv_proj
-        readers = [q]
-        if hasattr(attn, "output_gate_proj"):
-            readers.append(attn.output_gate_proj)
-        count += bind(layer, "input_layernorm", readers)
-        count += bind(layer, "pre_feedforward_layernorm", [layer.mlp.gate_up_proj])
+
+        if "self_attn" in children and "input_layernorm" in children:
+            attn = layer.self_attn
+            params = inspect.signature(attn.forward).parameters
+            if not (_CROSS_ATTN_PARAMS & set(params)):
+                readers = []
+                if getattr(attn, "is_kv_shared_layer", False) and hasattr(attn, "q_proj"):
+                    readers = [attn.q_proj]
+                elif hasattr(attn, "qkv_proj"):
+                    readers = [attn.qkv_proj]
+                elif all(hasattr(attn, a) for a in ("q_proj", "k_proj", "v_proj")):
+                    readers = [attn.q_proj, attn.k_proj, attn.v_proj]
+                if readers:
+                    if hasattr(attn, "output_gate_proj"):
+                        readers.append(attn.output_gate_proj)
+                    count += bind(layer, "input_layernorm", readers)
+
+        if "mlp" in children:
+            mlp = layer.mlp
+            mlp_children = frozenset(name for name, _ in mlp.named_children())
+            mlp_readers = []
+            if mlp_children in _DENSE_MLP_CHILDREN:
+                mlp_readers = [mlp.gate_up_proj if "gate_up_proj" in mlp_children else mlp.up_proj]
+            elif mlp_children == _SPLIT_MLP_CHILDREN:
+                mlp_readers = [mlp.gate_proj, mlp.up_proj]
+            if mlp_readers:
+                if "pre_feedforward_layernorm" in children:
+                    mlp_norm = "pre_feedforward_layernorm"
+                elif "post_attention_layernorm" in children and "post_feedforward_layernorm" not in children:
+                    mlp_norm = "post_attention_layernorm"
+                else:
+                    mlp_norm = None
+                if mlp_norm is not None:
+                    count += bind(layer, mlp_norm, mlp_readers)
+
     if count:
         logger.warning("GemLite fused %d RMSNorm layers with PTX quantization", count)
     return count
@@ -227,11 +249,15 @@ def install_activation_fusion():
 
     @wraps(original)
     def finalize(model, *args, **kwargs):
+        from .common import save_cache
         result = original(model, *args, **kwargs)
         if os.getenv("VLLM_GEMLITE_FUSE_ACT_QUANT", "1") == "1":
             fuse_activation_quantization(model)
         if rmsnorm_fusion_enabled():
             fuse_rmsnorm_quantization(model)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        save_cache()
         return result
 
     finalize._gemlite_activation_fusion = True

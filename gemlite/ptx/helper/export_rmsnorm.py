@@ -15,13 +15,14 @@ from gemlite.quant_utils import _load_activation, _pack_fp4, next_power_of_2_tri
 
 
 @triton.jit
-def _scale(peak, BLOCK: tl.constexpr = False):
+def _scale(peak, BLOCK: tl.constexpr = False, OFFSET: tl.constexpr = False):
     amax = peak.to(tl.float32, bitcast=True)
     bounded = tl.minimum(amax, 3.3895313892515355e38)
     if BLOCK:
         # Rounding amax / 448 once keeps E4M3 ties stable.
         return tl.where(amax != amax, amax, tl.div_rn(tl.maximum(bounded, 1.e-10), 448.))
-    return tl.where(amax != amax, amax, tl.maximum(bounded / 448., 1.e-6))
+    floor: tl.constexpr = 1. / (512 * 448) if OFFSET else 1.e-6
+    return tl.where(amax != amax, amax, tl.maximum(bounded / 448., floor))
 
 
 @triton.jit
@@ -116,8 +117,9 @@ def rms_quant(X, W, Y, S, R, T, K, eps, G, M, RESIDUAL: tl.constexpr, WIDTH: tl.
             g = tl.arange(0, WIDTH // 128)
             tl.store(S + row * (K // 128) + g, sx, g < K // 128)
         else:
-            peak = tl.max(tl.abs(x).to(tl.int32, bitcast=True), axis=0)
-            sx = _scale(peak)
+            # vLLM's unit-offset path takes amax in FP32 and scales the BF16-rounded values.
+            peak = tl.max(tl.abs(normalized if OFFSET else x).to(tl.int32, bitcast=True), axis=0)
+            sx = _scale(peak, OFFSET=OFFSET)
             tl.store(S + row, sx)
             y = x * (1. / sx)
         tl.store(Y + off, y.to(tl.float8e4nv), mask)

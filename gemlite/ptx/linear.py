@@ -57,7 +57,7 @@ def _layout(t):
     return t.device, t.dtype, t.shape, t.stride()
 
 
-def prequantized(source, n, k, a, b, sa, sb, alpha, *, ordered=False, out=None):
+def prequantized(source, n, k, a, b, sa, sb, alpha, *, ordered=ptx.GEMM_ORDERED_K, out=None):
     """Launch a GEMM with native activation scales, without opening a quantizer."""
     if not a.is_cuda:
         raise ValueError("Prequantized activations must be on CUDA")
@@ -104,12 +104,23 @@ def prequantized(source, n, k, a, b, sa, sb, alpha, *, ordered=False, out=None):
     return out
 
 
-def forward(x, b, sb, bias, weight_scale, input_scale, alpha, layout, n, k, width, activation, cache=None, *, ordered=False):
+def forward(x, b, sb, bias, weight_scale, input_scale, alpha, layout, n, k, width, activation, cache=None, *,
+            ordered=ptx.GEMM_ORDERED_K):
     if torch.compiler.is_compiling():
         source = core._PTX_SOURCE[BY_ID[layout].rule.key]
-        return torch.ops.gemlite.forward_functional_ptx.default(
-            x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k, width, activation, ordered)
+        # Expose the allocation to Inductor so consumers (such as 2D RoPE) tile
+        # the GEMM output buffer consistently with preallocated ops.
+        out = x.new_empty((*x.shape[:-1], n), dtype=torch.bfloat16)
+        torch.ops.gemlite.forward_functional_ptx_out.default(
+            out, x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k, width, activation, ordered)
+        return out
     return _run(x, b, sb, bias, weight_scale, input_scale, alpha, None, layout, n, k, width, activation, cache, ordered)
+
+
+def _dense_out(out: Tensor, x: Tensor, b: Tensor, sb: Tensor, bias: Optional[Tensor], weight_scale: Tensor,
+               input_scale: Optional[Tensor], alpha: Optional[Tensor], source: str, layout: int,
+               n: int, k: int, width: int, activation: str, ordered: bool = False) -> None:
+    _run(x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k, width, activation, None, ordered, out=out)
 
 
 def _dense(x: Tensor, b: Tensor, sb: Tensor, bias: Optional[Tensor], weight_scale: Tensor,
@@ -152,14 +163,14 @@ def _static_alpha(weight, scale, stream, cache):
     return last[3]
 
 
-def _run(x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k, width, activation, cache, ordered):
+def _run(x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k, width, activation, cache, ordered, out=None):
     index = x.get_device()
     if (not x.is_cuda or not b.is_cuda or not sb.is_cuda or
             b.get_device() != index or sb.get_device() != index):
         raise ValueError("PTX activations, weights and scales must be on the same CUDA device")
     if index != _get_device():
         with torch.cuda.device(index):
-            return _run(x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k, width, activation, cache, ordered)
+            return _run(x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k, width, activation, cache, ordered, out=out)
     dtype = x.dtype
     if dtype is not torch.bfloat16 and dtype is not torch.float16:
         raise ValueError("PTX expects BF16 or FP16 input")
@@ -203,7 +214,7 @@ def _run(x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k,
     if m * max(n, k) >= 2**31:
         if not BY_ID[layout].rule.independent_rows or mode:
             raise ValueError("PTX dimensions exceed the supported indexing range")
-        return _large_linear(source, x, (b, sb), bias, n, k, ordered=ordered)
+        return _large_linear(source, x, (b, sb), bias, n, k, ordered=ordered, out=out)
     plans = ptx._PLAN_CACHE
     # A native quantizer can feed either profile. Keep their reduction orders separate.
     key = source, index, m, n, k, ordered
@@ -225,14 +236,21 @@ def _run(x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k,
             # Legacy activation exports only return the activation multiplier.
             plan = _cached_plan(source, m, n, k, x.device, ordered=ordered)
             a, sa, multiplier = plan.quantize(x, pre_activation=activation)
-            y = plan(a, b, sa, sb, (1.0 / weight_scale) * (1.0 / multiplier)).view(output_shape)
+            y = plan(a, b, sa, sb, (1.0 / weight_scale) * (1.0 / multiplier),
+                     out=None if out is None else out.view(m, n)).view(output_shape)
             return y.add_(bias) if bias is not None else y
     elif not packer.has_alpha and input_scale is not None:
         raise ValueError("This PTX format uses local scales only")
     need = size if size is not None else _scratch_bytes(handle)
     scratch = _temporary(x, index, stream, need)
-    out = (torch.empty_like(x) if dtype is torch.bfloat16 and n == stride
-           else x.new_empty(output_shape, dtype=torch.bfloat16))
+    if out is None:
+        out = (torch.empty_like(x) if dtype is torch.bfloat16 and n == stride
+               else x.new_empty(output_shape, dtype=torch.bfloat16))
+    else:
+        if (not out.is_cuda or out.get_device() != index or out.dtype is not torch.bfloat16
+                or tuple(out.shape) != tuple(output_shape) or not out.is_contiguous()):
+            raise ValueError("PTX output must be a contiguous BF16 CUDA tensor of matching shape")
+        ptx._check_output_storage(out, x, b, sb, bias, weight_scale, input_scale, alpha)
     packet = _packet.pack(handle.value, quant, stride, mode + 8 * (dtype is torch.float16),
                           x.data_ptr(), b_ptr, sb_ptr, weight,
                           input_scale.data_ptr() if input_scale is not None else 0,
@@ -256,8 +274,15 @@ def _run(x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k,
 _ops = torch.library.Library("gemlite", "FRAGMENT")
 _ops.define("forward_functional_ptx" + torch.library.infer_schema(_dense, mutates_args=()))
 _ops.impl("forward_functional_ptx", _dense, "CUDA")
+_ops.define("forward_functional_ptx_out" + torch.library.infer_schema(_dense_out, mutates_args=("out",)))
+_ops.impl("forward_functional_ptx_out", _dense_out, "CUDA")
 
 
 @torch.library.register_fake("gemlite::forward_functional_ptx")
 def _fake(x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k, width, activation, ordered=False):
     return x.new_empty((*x.shape[:-1], n), dtype=torch.bfloat16)
+
+
+@torch.library.register_fake("gemlite::forward_functional_ptx_out")
+def _fake_out(out, x, b, sb, bias, weight_scale, input_scale, alpha, source, layout, n, k, width, activation, ordered=False):
+    return None

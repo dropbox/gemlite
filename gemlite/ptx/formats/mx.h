@@ -151,7 +151,7 @@ struct Quant {
     CUfunction pack = nullptr, padded_pack = nullptr;
     std::array<CUfunction,5> transforms{};
     unsigned rows, cols, threads, elements_per_byte, decode_rows;
-    bool reverse, padded_input, specialized, extended_input, decode_silu_mul;
+    bool reverse, padded_input, specialized, extended_input, decode_silu_mul, decode_gelu_mul;
 
     Quant(const json& row, const json& v, const DeviceInfo&)
         : threads(launch_size(v.at("threads"))), elements_per_byte(row.at("abi") == activation4.abi || row.at("abi") == activation4.legacy_abi ? 2 : 1),
@@ -159,7 +159,8 @@ struct Quant {
           padded_input(row.at("abi") != activation8.legacy_abi),
           specialized(row.value("specialized_transforms",false)),
           extended_input(specialized || row.at("abi") == activation4.abi),
-          decode_silu_mul(v.value("decode_silu_mul",false)) {
+          decode_silu_mul(v.value("decode_silu_mul",false)),
+          decode_gelu_mul(v.value("decode_gelu_mul",false)) {
 
         const auto tile = v.at("tile").get<std::array<unsigned,2>>();
         rows = tile[0];
@@ -182,9 +183,11 @@ struct Quant {
         const int width = gated ? s.stride / 2 : s.stride;
         if (decode_rows) {
             // The flat tile reads full BF16 vectors from either X or [gate | up].
-            constexpr int silu_and_mul = 5;
-            if (!s.aligned || width != s.k || s.k > INT32_MAX/4 ||
-                (s.mode != 0 && !(decode_silu_mul && s.mode == silu_and_mul)))
+            constexpr int silu_and_mul = 5, gelu_and_mul = 6, gelu_tanh_and_mul = 7;
+            const bool ok_mode = s.mode == 0 ||
+                (decode_silu_mul && s.mode == silu_and_mul) ||
+                (decode_gelu_mul && (s.mode == gelu_and_mul || s.mode == gelu_tanh_and_mul));
+            if (!s.aligned || width != s.k || s.k > INT32_MAX/4 || !ok_mode)
                 return false;
         }
         return s.k % (32 * elements_per_byte) == 0 && width <= s.k && (width == s.k || padded_input) &&
@@ -204,6 +207,10 @@ struct Quant {
         pack = load("qact",3,2);
         if (decode_rows) {
             if (decode_silu_mul) transforms[1] = load("qact_silu",3,4);
+            if (decode_gelu_mul) {
+                transforms[2] = load("qact_gelu",3,4);
+                transforms[3] = load("qact_gelu_tanh",3,4);
+            }
             return;
         }
         if (padded_input) padded_pack = load("qact_padded",3,3);
