@@ -252,3 +252,47 @@ class TestPTX(unittest.TestCase):
             ptx.load(ptx.manifest_path(ptx.NVFP4.bundle), 1, 64, 255)
         with self.assertRaises(RuntimeError):
             ptx.load(ptx.manifest_path(ptx.MXFP8.bundle), 1, 63, 256)
+
+    def test_gemlite_ptxas_path(self):
+        import os, shutil
+        from pathlib import Path
+
+        manifest = ptx.manifest_path(ptx.NVFP4.bundle)
+        kernel = manifest.with_name("gemm_128x128x128_v2.ptx")
+        prev = os.environ.get("GEMLITE_PTXAS_PATH")
+        try:
+            os.environ["GEMLITE_PTXAS_PATH"] = "/nonexistent/ptxas_binary"
+            with self.assertRaises(RuntimeError):
+                ptx.load(kernel, 128, 256, 512)
+
+            ptxas_bin = shutil.which("ptxas")
+            if ptxas_bin is None:
+                cuda_home = os.environ.get("CUDA_HOME")
+                if cuda_home:
+                    cand = Path(cuda_home) / "bin" / "ptxas"
+                    if cand.is_file():
+                        ptxas_bin = str(cand)
+            if ptxas_bin is None:
+                self.skipTest("No ptxas binary available")
+
+            os.environ.pop("GEMLITE_PTXAS_PATH", None)
+            mplan = ptx.load(manifest, 128, 256, 512)
+            plan_jit = ptx.load(kernel, 128, 256, 512)
+            os.environ["GEMLITE_PTXAS_PATH"] = ptxas_bin
+            plan_ext = ptx.load(kernel, 128, 256, 512)
+
+            torch.manual_seed(0)
+            x = torch.randn((128, 512), device="cuda", dtype=torch.bfloat16)
+            w = torch.randint(0, 256, (256, 256), device="cuda", dtype=torch.uint8)
+            sw = torch.randint(38, 75, (32, 256), device="cuda", dtype=torch.uint8).T.view(torch.float8_e4m3fn)
+            alpha = torch.full((1,), 1 / 256, device="cuda")
+            b, sb = ptx.prepare_weights(plan_jit, w.T, sw)
+            a, sa, _ = mplan.quantize(x, alpha)
+            out_jit = plan_jit(a, b, sa, sb, alpha)
+            out_ext = plan_ext(a, b, sa, sb, alpha)
+            torch.testing.assert_close(out_ext, out_jit, rtol=0, atol=0)
+        finally:
+            if prev is None:
+                os.environ.pop("GEMLITE_PTXAS_PATH", None)
+            else:
+                os.environ["GEMLITE_PTXAS_PATH"] = prev

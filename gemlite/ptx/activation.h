@@ -42,7 +42,13 @@ struct QuantKernel {
         CUcontext current;
         check(cuCtxGetCurrent(&current), "cuCtxGetCurrent");
         require(current == ctx, "Quantizer requires its dispatch context");
-        check(cuModuleLoadData(&module, text.c_str()), "load activation quantizer");
+        std::string cubin;
+        const void* image = text.c_str();
+        if (auto ptxas = configured_ptxas(); !ptxas.empty()) {
+            cubin = compile_with_ptxas(text, checksum, extract_ptx_target(text), ptxas);
+            image = cubin.data();
+        }
+        check(cuModuleLoadData(&module, image), "load activation quantizer");
         try {
             auto load = [&](const std::string& name, size_t pointers, size_t dims,
                             unsigned threads = 0, unsigned shared = 0) {

@@ -26,6 +26,12 @@
 #include <unordered_map>
 
 #include "sha256.h"
+#if defined(__unix__) || defined(__APPLE__)
+#include <cerrno>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -63,6 +69,7 @@ std::string read_file(const fs::path& path) {
     return bytes;
 }
 
+#include "ptxas.h"
 #include "device.h"
 
 #include "formats.h"
@@ -121,7 +128,17 @@ struct Module {
         char log[4096]{};
         CUjit_option options[] = {CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES};
         void* values[] = {log, reinterpret_cast<void*>(sizeof(log))};
-        CUresult status = cuModuleLoadDataEx(&module, a.body(), 2, options, values);
+        std::string cubin;
+        const void* image = a.body();
+        if (auto ptxas = configured_ptxas(); !ptxas.empty()) {
+            cubin = compile_with_ptxas(
+                std::string_view(a.body(), a.source.size() - a.offset),
+                a.header.at("body_sha256").get<std::string>(),
+                a.header.at("target").get<std::string>(),
+                ptxas);
+            image = cubin.data();
+        }
+        CUresult status = cuModuleLoadDataEx(&module, image, 2, options, values);
         if (status != CUDA_SUCCESS)
             check(status, (std::string("cuModuleLoadDataEx ") + log).c_str());
         try {
@@ -184,6 +201,7 @@ std::shared_ptr<Module> cached(const Artifact& a, CUcontext ctx, const Contract&
     check(cuCtxGetId(ctx, &id), "cuCtxGetId");
     auto key = std::to_string(id) + ":" + a.header.at("body_sha256").get<std::string>() + ":" +
                a.header.at("entry").dump() + ":" + a.header.at("launch").dump() + ":" + a.header.at("layout").dump();
+    if (auto ptxas = configured_ptxas(); !ptxas.empty()) key += ":" + ptxas;
     // Only one compilation per live module. Other contexts can JIT independently.
     static std::mutex mutex;
     static std::unordered_map<std::string, std::weak_ptr<ModuleSlot>> cache;

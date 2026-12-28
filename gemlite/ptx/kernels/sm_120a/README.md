@@ -267,6 +267,8 @@ export VLLM_USE_RUST_FRONTEND=1           # Match the Rust frontend used by refe
 
 All runs — both standard and DFlash — ran from a single unified codebase using the default kernel policy (`GEMLITE_GEMM_ORDERED_K=0`), allowing Split-K and Stream-K kernels without hurting draft acceptance.
 
+By default, all benchmarked kernels were JIT-compiled by NVIDIA driver `580.95.05`, which ships `ptxas` `13.0` (`V13.0.94`). You can also set `GEMLITE_PTXAS_PATH=/path/to/ptxas` to compile `.ptx` kernels with a specific `ptxas` binary instead (cached on disk under `${XDG_CACHE_HOME:-$HOME/.cache}/gemlite/ptxas`); testing with `ptxas` `13.5.79` yielded **1.2–2.1% faster** large-M GEMM kernels across NVFP4, MXFP4, MXFP8 and FP8 channel.
+
 ### Benchmark setup and metrics
 
 We benchmarked GemLite PTX, CUTLASS, CuTe-DSL and Humming in vLLM using the same prequantized checkpoints, prompts and seeds for each comparison. We used the default compiler settings, allowed FlashInfer to select any supported tactic, including Stream-K, and set a 16,384-token batch budget. All backends ran with vLLM’s Rust frontend (`VLLM_USE_RUST_FRONTEND=1` for GemLite).
