@@ -7,7 +7,7 @@
 #include <iostream>
 #include <fstream>
 #include <cstdio>
-#include <nlohmann/json.hpp>
+#include "json.h"
 #include <random>
 #include <stdexcept>
 #include <unordered_set>
@@ -72,12 +72,12 @@ int main(int argc, char** argv) try {
         shapes.push_back(s);
     };
     if (argc == 3) {
-        nlohmann::json doc;
+        gemlite_ptx::Json doc;
         std::ifstream(argv[1]) >> doc;
         char name[256]{};
         check(cuDeviceGetName(name, sizeof(name), device));
         const auto& groups = doc.at("dispatch_profiles").at(0).at("autotuned_shapes");
-        auto winners = groups.is_object() ? groups : nlohmann::json::object();
+        auto winners = groups.is_object() ? groups : gemlite_ptx::Json::object();
         if (groups.is_array()) {
             for (const auto& group : groups) {
                 const auto& devices = group.at("device");

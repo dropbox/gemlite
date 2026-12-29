@@ -3,6 +3,5 @@ requires = [
     "setuptools>=70.1",
     "wheel",
     "nvidia-cuda-runtime>=13,<14; sys_platform == 'linux'",
-    "nlohmann-json>=3.11; sys_platform == 'linux'",
 ]
 build-backend = "setuptools.build_meta"

@@ -126,8 +126,6 @@ def _driver():
     lib.glptx_attn_tuning_results.restype = ct.c_char_p
     lib.glptx_attn_close.argtypes = [ptr]
     lib.glptx_attn_close.restype = None
-    lib.glptx_attn_submit.argtypes = [ct.c_void_p, ct.c_size_t]
-    lib.glptx_attn_close.argtypes = [ptr]
     lib.glptx_attn_submit.argtypes = [ptr, ct.c_size_t]
     lib.glptx_rmsnorm_quantize.argtypes = [
         ptr, ct.c_int, ct.c_int, ct.c_int, ct.c_float, *([ct.c_uint64] * 7), ptr,
@@ -195,7 +193,8 @@ def _architecture(ordinal):
     lib = _driver()
     target = lib.glptx_architecture(os.fsencode(KERNELS), ordinal)
     if target is None:
-        raise RuntimeError(lib.glptx_error().decode())
+        err = lib.glptx_error()
+        raise RuntimeError(err.decode() if err else "glptx_architecture failed")
     return target.decode()
 
 

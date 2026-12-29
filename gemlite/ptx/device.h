@@ -72,7 +72,7 @@ void check_architecture(const fs::path& directory, const DeviceInfo& info) {
     const auto path = directory / "manifest.json";
     require(fs::is_regular_file(path), "Unsupported PTX architecture " + info.target +
             " for " + info.name + ": missing " + path.string());
-    const auto doc = json::parse(read_file(path));
+    const auto doc = read_json_file(path);
     require(doc.at("schema") == 1 && doc.at("target") == info.target, "Invalid PTX architecture manifest");
     require(matches_device(doc.at("supported_devices"), info.name),
             "Unsupported PTX device: " + info.name + " (" + info.target + ")");

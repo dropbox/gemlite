@@ -131,7 +131,9 @@ struct glptx_dispatch {
         if (path.extension() == ".ptx") {
             const auto text = read_file(path);
             require(text.compare(0, 15, "// gemlite_ptx ") == 0, "Missing GemLite PTX header");
-            auto h = json::parse(text.substr(15, text.find('\n') - 15));
+            const auto nl = text.find('\n');
+            require(nl != std::string::npos, "Missing GemLite PTX header");
+            auto h = parse_json(text.substr(15, nl - 15));
             op.name = h.at("operation").get<std::string>();
             weight_layout = h.at("layout").get<std::string>();
             require(!requested || op.name == requested, "Incompatible direct PTX operation");
@@ -141,7 +143,7 @@ struct glptx_dispatch {
             return;
         }
         require(path.extension() == ".json", "Expected manifest JSON or PTX");
-        manifest = json::parse(read_file(path));
+        manifest = read_json_file(path);
         require(manifest.at("schema") == 1, "Unknown manifest schema");
         if (manifest.value("kernel_type", "") == "activation_quant") {
             require(!ordered, "Ordered GEMM requires a dense manifest");
@@ -186,7 +188,7 @@ struct glptx_dispatch {
             quant_dir = path.parent_path().parent_path() / bundle;
             // Dense-only installations can run with prequantized inputs.
             if (fs::exists(quant_dir)) {
-                quant_manifest = json::parse(read_file(quant_dir / "manifest.json"));
+                quant_manifest = read_json_file(quant_dir / "manifest.json");
                 require(quant_manifest.at("schema") == 1 && quant_manifest.at("kernel_type") == "activation_quant",
                         "Invalid activation bundle manifest");
                 select_quantizer(quant_manifest);

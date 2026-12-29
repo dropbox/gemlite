@@ -1,5 +1,5 @@
 import os
-from importlib.metadata import distribution
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 import subprocess
 import sys
@@ -20,9 +20,13 @@ class BuildPTX(build_ext):
         output.parent.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         if not env.get("CUDA_HOME"):
-            env["CUDA_HOME"] = str(distribution("nvidia-cuda-runtime").locate_file("nvidia/cu13"))
-        if not env.get("JSON_INCLUDE"):
-            env["JSON_INCLUDE"] = str(distribution("nlohmann-json").locate_file("nlohmann_json/include"))
+            try:
+                env["CUDA_HOME"] = str(distribution("nvidia-cuda-runtime").locate_file("nvidia/cu13"))
+            except PackageNotFoundError:
+                if Path("/usr/local/cuda/include/cuda.h").is_file():
+                    env["CUDA_HOME"] = "/usr/local/cuda"
+                else:
+                    raise
         subprocess.run(["make", "-C", "gemlite/ptx", "all", f"LIB={output}"], env=env, check=True)
 
 

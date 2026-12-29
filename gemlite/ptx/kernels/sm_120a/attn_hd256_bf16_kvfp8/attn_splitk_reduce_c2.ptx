@@ -1,0 +1,192 @@
+.version 9.0
+.target sm_120a
+.address_size 64
+
+.shared .align 16 .b8 smem[2624];
+
+.visible .entry attn_splitk_reduce_hd256_bf16_c2(
+    .param .u64 arg_po,
+    .param .u64 arg_plse,
+    .param .u64 arg_o,
+    .param .u64 arg_so_tok,
+    .param .u64 arg_so_head,
+    .param .u32 arg_h_q,
+    .param .s32 arg_num_splits,
+    .param .u32 arg_max_splits
+)
+.reqntid 128
+{
+    .reg .u32 r<24>;
+    .reg .s32 i<12>;
+    .reg .u64 d<20>;
+    .reg .f32 a<4>, t<4>, f<8>;
+    .reg .b32 pk0_<2>, pk1_<2>, pko<2>;
+    .reg .b16 h<4>;
+    .reg .f32 lse_tid, w<4>, mg, msafe, lg, invl;
+    .reg .pred pr<12>;
+
+    mov.u32 r0, %tid.x;
+    shr.u32 r10, r0, 5;
+    and.b32 r11, r0, 31;
+    mov.u32 r1, %ctaid.x;
+    mov.u32 r2, %ctaid.y;
+    mov.u32 r3, %ctaid.z;
+    mov.u32 r12, smem;
+    ld.param.u32 r4, [arg_h_q];
+    ld.param.s32 i0, [arg_num_splits];
+    ld.param.u32 r5, [arg_max_splits];
+    ld.param.u64 d0, [arg_po];
+    ld.param.u64 d1, [arg_plse];
+    ld.param.u64 d2, [arg_o];
+    ld.param.u64 d3, [arg_so_tok];
+    ld.param.u64 d4, [arg_so_head];
+    shl.b64 d3, d3, 1; shl.b64 d4, d4, 1;
+    mul.wide.u32 d5, r1, r4;
+    cvt.u64.u32 d6, r2; add.u64 d5, d5, d6;
+    cvt.u64.u32 d6, r5; mul.lo.u64 d5, d5, d6;
+    shl.b64 d6, d5, 2; add.u64 d7, d1, d6;
+    mul.lo.u32 r6, r3, 128;
+    mul.lo.u32 r7, r11, 4;
+    add.u32 r6, r6, r7;
+    shl.b64 d8, d5, 9;
+    shl.b32 r8, r6, 1; cvt.u64.u32 d9, r8;
+    add.u64 d8, d0, d8; add.u64 d8, d8, d9;
+
+    mov.f32 lse_tid, 0fFF800000;
+    setp.lt.s32 pr0, r0, i0;
+    cvt.u64.u32 d10, r0; shl.b64 d10, d10, 2; add.u64 d11, d7, d10;
+    @pr0 ld.global.f32 lse_tid, [d11];
+    mov.f32 mg, lse_tid;
+    setp.le.s32 pr8, i0, 128;
+    @pr8 bra L_MAX_WARP;
+    add.s32 i1, r0, 128;
+L_MAX_BIG:
+    setp.ge.s32 pr1, i1, i0; @pr1 bra L_MAX_WARP;
+    cvt.u64.s32 d10, i1; shl.b64 d10, d10, 2; add.u64 d11, d7, d10;
+    ld.global.f32 f0, [d11]; max.f32 mg, mg, f0; add.s32 i1, i1, 128; bra L_MAX_BIG;
+L_MAX_WARP:
+    shfl.sync.bfly.b32 f0, mg, 16, 31, 0xffffffff; max.f32 mg, mg, f0;
+    shfl.sync.bfly.b32 f0, mg, 8, 31, 0xffffffff; max.f32 mg, mg, f0;
+    shfl.sync.bfly.b32 f0, mg, 4, 31, 0xffffffff; max.f32 mg, mg, f0;
+    shfl.sync.bfly.b32 f0, mg, 2, 31, 0xffffffff; max.f32 mg, mg, f0;
+    shfl.sync.bfly.b32 f0, mg, 1, 31, 0xffffffff; max.f32 mg, mg, f0;
+    setp.eq.u32 pr1, r11, 0; shl.b32 r13, r10, 2; add.u32 r13, r12, r13;
+    @pr1 st.shared.f32 [r13], mg; bar.sync 0;
+    ld.shared.f32 f0, [r12+0]; ld.shared.f32 f1, [r12+4];
+    ld.shared.f32 f2, [r12+8]; ld.shared.f32 f3, [r12+12];
+    max.f32 f0, f0, f1; max.f32 f2, f2, f3; max.f32 mg, f0, f2;
+    setp.gt.f32 pr1, mg, 0fFF800000; selp.f32 msafe, mg, 0f00000000, pr1; bar.sync 0;
+
+    mov.f32 a0, 0f00000000;
+    mov.f32 a1, 0f00000000;
+    mov.f32 a2, 0f00000000;
+    mov.f32 a3, 0f00000000;
+    mov.f32 lg, 0f00000000;
+    add.s32 i2, i0, 3; shr.s32 i2, i2, 2;
+    mul.lo.s32 i3, r10, i2; add.s32 i4, i3, i2; min.s32 i4, i4, i0;
+    @!pr8 bra L_BIG_PASS2;
+    setp.gt.f32 pr2, lse_tid, 0fFF800000;
+    sub.f32 w0, lse_tid, msafe; ex2.approx.ftz.f32 w0, w0; selp.f32 w0, w0, 0f00000000, pr2;
+    shl.b32 r14, r0, 2; add.u32 r14, r12, r14;
+    @pr0 st.shared.f32 [r14], w0; bar.sync 0;
+    setp.ge.s32 pr3, i3, i4; @pr3 bra L_MERGE;
+    cvt.u64.s32 d12, i3; shl.b64 d12, d12, 9; add.u64 d13, d8, d12;
+    shl.b32 r15, i3, 2; add.u32 r15, r12, r15;
+    mov.s32 i1, i3; sub.s32 i5, i4, 1;
+L_F2:
+    setp.ge.s32 pr3, i1, i5; @pr3 bra L_F1;
+    ld.shared.f32 w0, [r15+0]; ld.shared.f32 w1, [r15+4];
+    setp.gt.f32 pr4, w0, 0f00000000; setp.gt.f32 pr5, w1, 0f00000000;
+    mov.b32 pk0_0, 0;
+    mov.b32 pk0_1, 0;
+    @pr4 ld.global.v2.b32 {pk0_0, pk0_1}, [d13+0];
+    mov.b32 pk1_0, 0;
+    mov.b32 pk1_1, 0;
+    @pr5 ld.global.v2.b32 {pk1_0, pk1_1}, [d13+512];
+    add.f32 lg, lg, w0;
+    mov.b32 {h0, h1}, pk0_0;
+    cvt.f32.bf16 f0, h0; cvt.f32.bf16 f1, h1;
+    fma.rn.f32 a0, f0, w0, a0;
+    fma.rn.f32 a1, f1, w0, a1;
+    mov.b32 {h0, h1}, pk0_1;
+    cvt.f32.bf16 f0, h0; cvt.f32.bf16 f1, h1;
+    fma.rn.f32 a2, f0, w0, a2;
+    fma.rn.f32 a3, f1, w0, a3;
+    add.f32 lg, lg, w1;
+    mov.b32 {h0, h1}, pk1_0;
+    cvt.f32.bf16 f0, h0; cvt.f32.bf16 f1, h1;
+    fma.rn.f32 a0, f0, w1, a0;
+    fma.rn.f32 a1, f1, w1, a1;
+    mov.b32 {h0, h1}, pk1_1;
+    cvt.f32.bf16 f0, h0; cvt.f32.bf16 f1, h1;
+    fma.rn.f32 a2, f0, w1, a2;
+    fma.rn.f32 a3, f1, w1, a3;
+    add.u32 r15, r15, 8; add.u64 d13, d13, 1024; add.s32 i1, i1, 2; bra L_F2;
+L_F1:
+    setp.ge.s32 pr3, i1, i4; @pr3 bra L_MERGE;
+    ld.shared.f32 w0, [r15]; setp.gt.f32 pr4, w0, 0f00000000;
+    mov.b32 pk0_0, 0;
+    mov.b32 pk0_1, 0;
+    @pr4 ld.global.v2.b32 {pk0_0, pk0_1}, [d13+0];
+    add.f32 lg, lg, w0;
+    mov.b32 {h0, h1}, pk0_0;
+    cvt.f32.bf16 f0, h0; cvt.f32.bf16 f1, h1;
+    fma.rn.f32 a0, f0, w0, a0;
+    fma.rn.f32 a1, f1, w0, a1;
+    mov.b32 {h0, h1}, pk0_1;
+    cvt.f32.bf16 f0, h0; cvt.f32.bf16 f1, h1;
+    fma.rn.f32 a2, f0, w0, a2;
+    fma.rn.f32 a3, f1, w0, a3;
+    add.u32 r15, r15, 4; add.u64 d13, d13, 512; add.s32 i1, i1, 1; bra L_F1;
+
+L_BIG_PASS2:
+    setp.ge.s32 pr3, i3, i4; @pr3 bra L_MERGE;
+    cvt.u64.s32 d12, i3; shl.b64 d14, d12, 2; add.u64 d14, d7, d14;
+    shl.b64 d12, d12, 9; add.u64 d13, d8, d12; mov.s32 i1, i3;
+L_B1:
+    setp.ge.s32 pr3, i1, i4; @pr3 bra L_MERGE;
+    ld.global.f32 f4, [d14]; setp.gt.f32 pr4, f4, 0fFF800000;
+    sub.f32 w0, f4, msafe; ex2.approx.ftz.f32 w0, w0; selp.f32 w0, w0, 0f00000000, pr4;
+    mov.b32 pk0_0, 0;
+    mov.b32 pk0_1, 0;
+    @pr4 ld.global.v2.b32 {pk0_0, pk0_1}, [d13+0];
+    add.f32 lg, lg, w0;
+    mov.b32 {h0, h1}, pk0_0;
+    cvt.f32.bf16 f0, h0; cvt.f32.bf16 f1, h1;
+    fma.rn.f32 a0, f0, w0, a0;
+    fma.rn.f32 a1, f1, w0, a1;
+    mov.b32 {h0, h1}, pk0_1;
+    cvt.f32.bf16 f0, h0; cvt.f32.bf16 f1, h1;
+    fma.rn.f32 a2, f0, w0, a2;
+    fma.rn.f32 a3, f1, w0, a3;
+    add.u64 d14, d14, 4; add.u64 d13, d13, 512; add.s32 i1, i1, 1; bra L_B1;
+
+L_MERGE:
+    mul.lo.u32 r16, r10, 512;
+    shl.b32 r17, r11, 4;
+    add.u32 r16, r16, r17; add.u32 r16, r16, 512; add.u32 r16, r12, r16;
+    st.shared.v4.f32 [r16+0], {a0, a1, a2, a3};
+    setp.eq.u32 pr1, r11, 0;
+    shl.b32 r18, r10, 2; add.u32 r18, r18, 2560; add.u32 r18, r12, r18;
+    @pr1 st.shared.f32 [r18], lg; bar.sync 0;
+    setp.ne.u32 pr1, r10, 0; @pr1 bra L_RET;
+    ld.shared.f32 f1, [r12+2564]; ld.shared.f32 f2, [r12+2568]; ld.shared.f32 f3, [r12+2572];
+    add.f32 lg, lg, f1; add.f32 lg, lg, f2; add.f32 lg, lg, f3;
+    ld.shared.v4.f32 {t0, t1, t2, t3}, [r16+512];
+    add.f32 a0, a0, t0; add.f32 a1, a1, t1; add.f32 a2, a2, t2; add.f32 a3, a3, t3;
+    ld.shared.v4.f32 {t0, t1, t2, t3}, [r16+1024];
+    add.f32 a0, a0, t0; add.f32 a1, a1, t1; add.f32 a2, a2, t2; add.f32 a3, a3, t3;
+    ld.shared.v4.f32 {t0, t1, t2, t3}, [r16+1536];
+    add.f32 a0, a0, t0; add.f32 a1, a1, t1; add.f32 a2, a2, t2; add.f32 a3, a3, t3;
+    setp.gt.f32 pr3, lg, 0f00000000; rcp.rn.f32 invl, lg; selp.f32 invl, invl, 0f00000000, pr3;
+    mul.f32 a0, a0, invl; mul.f32 a1, a1, invl;
+    cvt.rn.bf16x2.f32 pko0, a1, a0;
+    mul.f32 a2, a2, invl; mul.f32 a3, a3, invl;
+    cvt.rn.bf16x2.f32 pko1, a3, a2;
+    cvt.u64.u32 d15, r1; mul.lo.u64 d15, d15, d3;
+    cvt.u64.u32 d16, r2; mul.lo.u64 d16, d16, d4;
+    add.u64 d15, d2, d15; add.u64 d15, d15, d16; add.u64 d15, d15, d9;
+    st.global.v2.b32 [d15], {pko0, pko1};
+L_RET:
+    ret;
+}

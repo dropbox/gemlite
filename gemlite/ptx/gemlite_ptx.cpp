@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "gemlite_ptx.h"
 #include "autotune.h"
-#include <nlohmann/json.hpp>
+#include "json.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,12 +28,15 @@
 #include "sha256.h"
 #if defined(__unix__) || defined(__APPLE__)
 #include <cerrno>
+#include <fcntl.h>
+#include <spawn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+extern char** environ;
 #endif
 
-using json = nlohmann::json;
+using json = gemlite_ptx::Json;
 namespace fs = std::filesystem;
 namespace tune = gemlite_ptx::tuning;
 
@@ -59,14 +62,31 @@ void check(CUresult status, const char* where) {
     throw std::runtime_error(std::string(where) + ": " + (detail ? detail : std::to_string(status)));
 }
 
-std::string read_file(const fs::path& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f || f.tellg() < 0)
+static constexpr uintmax_t kMaxArtifactBytes = 2u << 20;    // 2 MiB for PTX/cubin files
+static constexpr uintmax_t kMaxJsonBytes = 4u << 20;        // 4 MiB for JSON manifests
+static constexpr int kMaxJsonDepth = 64;                    // Max JSON nesting depth
+static constexpr size_t kMaxPtxasOutputBytes = 64u << 10;   // 64 KiB cap on ptxas stderr/stdout
+
+std::string read_file(const fs::path& path, uintmax_t max_bytes = kMaxArtifactBytes) {
+    std::error_code ec;
+    require(fs::is_regular_file(path, ec) && !ec, "Expected a regular file: " + path.string());
+    const uintmax_t sz = fs::file_size(path, ec);
+    require(!ec && sz <= max_bytes, "File exceeds maximum supported size: " + path.string());
+    std::ifstream f(path, std::ios::binary);
+    if (!f)
         throw std::runtime_error("Cannot open " + path.string());
-    std::string bytes(static_cast<size_t>(f.tellg()), '\0');
-    if (!f.seekg(0).read(bytes.data(), bytes.size()))
+    std::string bytes(static_cast<size_t>(sz), '\0');
+    if (sz > 0 && !f.read(bytes.data(), static_cast<std::streamsize>(sz)))
         throw std::runtime_error("Cannot read " + path.string());
     return bytes;
+}
+
+json parse_json(std::string_view text) {
+    return json::parse(text, static_cast<size_t>(kMaxJsonBytes), kMaxJsonDepth);
+}
+
+json read_json_file(const fs::path& path) {
+    return parse_json(read_file(path, kMaxJsonBytes));
 }
 
 #include "ptxas.h"
@@ -78,8 +98,11 @@ std::string read_file(const fs::path& path) {
 Artifact read_artifact(fs::path path, const json* variant, const std::string& target,
                        const Operation& op, int m, int n, int k) {
     if (variant) {
-        fs::path filename = variant->at("file").get<std::string>();
-        require(filename == filename.filename(), "Expected a local PTX filename");
+        const std::string fname_str = variant->at("file").get<std::string>();
+        fs::path filename = fname_str;
+        require(!fname_str.empty() && fname_str != "." && fname_str != ".." &&
+                filename == filename.filename() && filename.extension() == ".ptx",
+                "Expected a local PTX filename");
         path = path.parent_path() / filename;
     }
     require(path.extension() == ".ptx", "Expected manifest JSON or PTX");
@@ -88,7 +111,7 @@ Artifact read_artifact(fs::path path, const json* variant, const std::string& ta
     auto newline = src.find('\n');
     require(src.compare(0, prefix.size(), prefix) == 0 && newline != std::string::npos,
             "Missing GemLite PTX header");
-    auto h = json::parse(src.substr(prefix.size(), newline - prefix.size()));
+    auto h = parse_json(src.substr(prefix.size(), newline - prefix.size()));
     auto body = std::string_view(src).substr(newline + 1);
     const auto& entry = h.at("entry").get_ref<const std::string&>();
     require(!entry.empty() && entry.find('\0') == std::string::npos, "Invalid PTX entry symbol");

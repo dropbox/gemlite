@@ -4,7 +4,7 @@
 #include "gemlite_ptx.h"
 #include <atomic>
 #include <memory>
-#include <nlohmann/json.hpp>
+#include "json.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -26,7 +26,7 @@
 // an enqueue callback. Timing and recording never inspect an operation ABI.
 namespace gemlite_ptx {
 namespace tuning {
-using json = nlohmann::json;
+using json = gemlite_ptx::Json;
 enum class Mode { Disabled, Fast, Max };
 
 inline Mode mode(const char* name) {

@@ -2,9 +2,6 @@
 CXX ?= c++
 CXXFLAGS ?= -O3
 CPPFLAGS += -I$(CUDA_HOME)/include
-ifdef JSON_INCLUDE
-CPPFLAGS += -I$(JSON_INCLUDE)
-endif
 LDLIBS += -lcuda
 
 # Keep portable builds by default. Set ARCH_FLAGS=-march=native for a local build.

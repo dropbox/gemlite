@@ -4,29 +4,6 @@
 namespace glptx_detail {
 namespace attn {
 
-enum KernelId : int {
-    K_PREFILL_M128N32 = 0,
-    K_PREFILL_M64N64  = 1,
-    K_VERIFY_M128N32  = 2,
-    K_DECODE_M16      = 3,
-    K_DECODE_GQA8     = 4,
-    K_COUNT           = 5,
-};
-
-struct KernelSpec {
-    const char* name;
-    int block_m, block_n, max_ht;
-    bool split_k, has_nq;
-};
-
-static constexpr KernelSpec kSpecs[K_COUNT] = {
-    {"attn_prefill_m128n32_w4.ptx", 128, 32, 16, false, true},
-    {"attn_prefill_m64n64_w4.ptx",   64, 64, 16, false, true},
-    {"attn_verify_m128n32_w4.ptx",  128, 32, 16, true,  true},
-    {"attn_decode_m16_w4.ptx",       16, 16, 16, true,  false},
-    {"attn_decode_gqa8_w4.ptx",       8, 16,  8, true,  false},
-};
-
 struct LoadedFunc {
     CUmodule module = nullptr;
     CUfunction func = nullptr;
@@ -40,6 +17,24 @@ struct LoadedFunc {
             func = nullptr;
         }
     }
+};
+
+struct KernelEntry {
+    std::string file;
+    std::string role;  // "prefill", "verify", "decode"
+    int block_m = 64;
+    int block_n = 32;
+    int max_ht = 16;
+    int max_g = 0;     // 0 = arbitrary G
+    bool split_k = false;
+    bool has_nq = true;
+    LoadedFunc lf;
+};
+
+struct ReducerEntry {
+    std::string name;  // "c1", "c2", "c4", ...
+    uint32_t dim_chunks = 1;
+    LoadedFunc lf;
 };
 
 struct BucketKey {
@@ -71,20 +66,12 @@ struct BucketKey {
 };
 
 struct Choice {
-    int kernel = K_DECODE_M16;
+    int kernel = 0;
     int splits = 1;
-    int reduce = -1;  // -1 = auto, 0 = c1, 1 = c2
+    int reduce = -1;  // -1 = auto, else index into glptx_attn::reducers
 
     bool operator==(const Choice& o) const noexcept {
         return kernel == o.kernel && splits == o.splits && reduce == o.reduce;
-    }
-
-    std::string label() const {
-        std::string s = std::string(kSpecs[kernel].name) + "@sp=" + std::to_string(splits);
-        if (splits > 1) {
-            s += (reduce == 1) ? "@c2" : "@c1";
-        }
-        return s;
     }
 };
 
@@ -112,13 +99,6 @@ inline int choose_ht(int G, int max_q, int max_ht) noexcept {
     return 1;
 }
 
-inline int kernel_id_from_file(const std::string& file) {
-    for (int i = 0; i < K_COUNT; ++i) {
-        if (file == kSpecs[i].name) return i;
-    }
-    throw std::runtime_error("Unknown attention PTX kernel: " + file);
-}
-
 inline bool parse_bucket_key(const std::string& s, BucketKey& out) {
     int vals[6] = {0};
     size_t pos = 0;
@@ -135,15 +115,46 @@ inline bool parse_bucket_key(const std::string& s, BucketKey& out) {
     return true;
 }
 
-inline LoadedFunc load_ptx_func(const fs::path& dir, const json& v, const std::string& target) {
+inline std::vector<size_t> expected_attn_param_sizes(bool is_reducer, bool split_k, bool has_nq, int kv_elem_bytes) {
+    std::vector<size_t> sizes;
+    if (is_reducer) {
+        // po, plse, o (3x8), sot, soh (2x8), h_q, splits, max_splits (3x4)
+        sizes.insert(sizes.end(), 5, 8u);
+        sizes.insert(sizes.end(), 3, 4u);
+        return sizes;
+    }
+    if (!split_k) {
+        // q, k, v, o, cuq, sl, bt (7x8), scale [+ v_scale], win, causal (3 or 4 x4),
+        // sqt..sbt (11x8), nq, G, ht, hg, page_shift, page_mask (6x4)
+        sizes.insert(sizes.end(), 7, 8u);
+        sizes.insert(sizes.end(), kv_elem_bytes == 1 ? 4 : 3, 4u);
+        sizes.insert(sizes.end(), 11, 8u);
+        sizes.insert(sizes.end(), 6, 4u);
+        return sizes;
+    }
+    // q, k, v, o, po, plse, cuq, sl, bt (9x8), scale [+ v_scale], win, causal, splits, H_q, max_splits (6 or 7 x4),
+    // sqt..sbt (11x8), [nq], G, ht, hg, page_shift, page_mask (5 or 6 x4)
+    sizes.insert(sizes.end(), 9, 8u);
+    sizes.insert(sizes.end(), kv_elem_bytes == 1 ? 7 : 6, 4u);
+    sizes.insert(sizes.end(), 11, 8u);
+    sizes.insert(sizes.end(), has_nq ? 6 : 5, 4u);
+    return sizes;
+}
+
+inline LoadedFunc load_ptx_func(const fs::path& dir, const json& v, const std::string& target,
+                                const std::vector<size_t>& param_sizes) {
     const std::string filename = v.at("file").get<std::string>();
-    require(fs::path(filename) == fs::path(filename).filename(), "Expected local attention PTX filename");
+    const fs::path fpath(filename);
+    require(!filename.empty() && filename != "." && filename != ".." &&
+            fpath == fpath.filename() && fpath.extension() == ".ptx",
+            "Expected local attention PTX filename");
     const std::string entry = v.at("entry").get<std::string>();
+    require(!entry.empty() && entry.find('\0') == std::string::npos, "Invalid attention PTX entry symbol");
     const std::string expected_sha = v.at("body_sha256").get<std::string>();
     const unsigned threads = launch_size(v.at("threads"));
     const unsigned shared = launch_size(v.at("shared_bytes"));
 
-    const std::string text = read_file(dir / filename);
+    const std::string text = read_file(dir / fpath);
     require(text.find(".target " + target) != std::string::npos,
             "Attention PTX target mismatch in " + filename);
     require(sha256(text) == expected_sha,
@@ -166,17 +177,20 @@ inline LoadedFunc load_ptx_func(const fs::path& dir, const json& v, const std::s
     if (st != CUDA_SUCCESS) {
         check(st, (std::string("load attention PTX ") + filename + ": " + log).c_str());
     }
-    st = cuModuleGetFunction(&lf.func, lf.module, entry.c_str());
-    if (st != CUDA_SUCCESS) {
-        lf.destroy();
-        check(st, ("cuModuleGetFunction " + entry).c_str());
-    }
-    if (shared > 0) {
-        st = cuFuncSetAttribute(lf.func, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(shared));
-        if (st != CUDA_SUCCESS) {
-            lf.destroy();
-            check(st, ("cuFuncSetAttribute shared " + entry).c_str());
+    try {
+        check(cuModuleGetFunction(&lf.func, lf.module, entry.c_str()),
+              ("cuModuleGetFunction " + entry).c_str());
+        configure_launch(lf.func, threads, shared);
+        size_t offset = 0, size = 0;
+        for (size_t i = 0; i < param_sizes.size(); ++i) {
+            check(cuFuncGetParamInfo(lf.func, i, &offset, &size), "attention cuFuncGetParamInfo");
+            require(size == param_sizes[i], "Attention PTX parameter ABI mismatch in " + filename);
         }
+        require(cuFuncGetParamInfo(lf.func, param_sizes.size(), &offset, &size) == CUDA_ERROR_INVALID_VALUE,
+                "Extra attention PTX parameters in " + filename);
+    } catch (...) {
+        lf.destroy();
+        throw;
     }
     return lf;
 }
@@ -187,11 +201,13 @@ inline LoadedFunc load_ptx_func(const fs::path& dir, const json& v, const std::s
 struct glptx_attn {
     CUcontext ctx = nullptr;
     int sm_count = 0;
+    int head_dim = 128;
+    int kv_elem_bytes = 2;
     bool retune = false;
     std::shared_ptr<tune::Options> options;
     mutable tune::Tuner tuner;
-    std::array<glptx_detail::attn::LoadedFunc, glptx_detail::attn::K_COUNT> kernels{};
-    std::array<glptx_detail::attn::LoadedFunc, 2> reducers{};  // 0 = c1, 1 = c2
+    std::vector<glptx_detail::attn::KernelEntry> kernels;
+    std::vector<glptx_detail::attn::ReducerEntry> reducers;
     std::vector<int> b_buckets;
     std::vector<int> q_buckets;
     std::vector<int> kv_buckets;
@@ -208,12 +224,41 @@ struct glptx_attn {
         if (ctx && cuCtxGetCurrent(&prev) == CUDA_SUCCESS && prev != ctx) {
             if (cuCtxPushCurrent(ctx) == CUDA_SUCCESS) switched = true;
         }
-        for (auto& k : kernels) k.destroy();
-        for (auto& r : reducers) r.destroy();
+        for (auto& k : kernels) k.lf.destroy();
+        for (auto& r : reducers) r.lf.destroy();
         if (switched) {
             CUcontext dummy = nullptr;
             cuCtxPopCurrent(&dummy);
         }
+    }
+
+    int find_kernel(const std::string& file) const {
+        for (size_t i = 0; i < kernels.size(); ++i) {
+            if (kernels[i].file == file) return int(i);
+        }
+        throw std::runtime_error("Unknown attention PTX kernel: " + file);
+    }
+
+    int find_reducer(const std::string& name) const noexcept {
+        for (size_t i = 0; i < reducers.size(); ++i) {
+            if (reducers[i].name == name) return int(i);
+        }
+        return -1;
+    }
+
+    int default_reducer_index(int64_t qh) const noexcept {
+        if (reducers.empty()) return 0;
+        if (qh <= 128 && reducers.size() > 1) return int(reducers.size()) - 1;
+        return 0;
+    }
+
+    std::string choice_label(const glptx_detail::attn::Choice& c) const {
+        std::string s = kernels[c.kernel].file + "@sp=" + std::to_string(c.splits);
+        if (c.splits > 1 && !reducers.empty()) {
+            const int ri = (c.reduce >= 0 && c.reduce < int(reducers.size())) ? c.reduce : 0;
+            s += "@" + reducers[ri].name;
+        }
+        return s;
     }
 
     glptx_detail::attn::ChoiceEntry* store_choice(const glptx_detail::attn::Choice& ch) const {
@@ -221,40 +266,84 @@ struct glptx_attn {
         return &owned_choices.back();
     }
 
+    int first_role_kernel(const char* role, int G) const noexcept {
+        int best = -1;
+        for (size_t i = 0; i < kernels.size(); ++i) {
+            const auto& k = kernels[i];
+            if (k.role != role) continue;
+            if (k.max_g > 0 && G > k.max_g) continue;
+            if (best < 0) best = int(i);
+        }
+        return best;
+    }
+
+    void tile_dims(const glptx_detail::attn::KernelEntry& k, int G, int max_q,
+                   int& ht, int& bq, int& hg, int& nq) const noexcept {
+        if (kv_elem_bytes == 1 && k.role == "decode") {
+            ht = glptx_detail::attn::choose_ht(G, 1, k.max_ht);
+            bq = 1;
+        } else {
+            ht = glptx_detail::attn::choose_ht(G, max_q, k.max_ht);
+            bq = k.block_m / ht;
+        }
+        hg = (G + ht - 1) / ht;
+        nq = (max_q + bq - 1) / bq;
+    }
+
     glptx_detail::attn::Choice heuristic(int num_seqs, int max_q, int eff_kv, int h_q, int h_kv) const noexcept {
         using namespace glptx_detail::attn;
         const int G = h_q / h_kv;
         if (max_q > 32) {
-            const int ht = choose_ht(G, max_q, 16);
-            const int bq_128 = 128 / ht;
-            const int hg = (G + ht - 1) / ht;
-            const int nq_128 = (max_q + bq_128 - 1) / bq_128;
-            const int64_t ctas_128 = int64_t(num_seqs) * h_kv * hg * nq_128;
-            return {ctas_128 <= int64_t(sm_count) * 4 ? K_PREFILL_M64N64 : K_PREFILL_M128N32, 1, -1};
+            int kid_big = -1, kid_small = -1;
+            for (size_t i = 0; i < kernels.size(); ++i) {
+                if (kernels[i].role != "prefill") continue;
+                if (kid_big < 0 || kernels[i].block_m > kernels[kid_big].block_m ||
+                    (kernels[i].block_m == kernels[kid_big].block_m &&
+                     kernels[i].block_n > kernels[kid_big].block_n))
+                    kid_big = int(i);
+                if (kid_small < 0 || kernels[i].block_m < kernels[kid_small].block_m ||
+                    (kernels[i].block_m == kernels[kid_small].block_m &&
+                     kernels[i].block_n < kernels[kid_small].block_n))
+                    kid_small = int(i);
+            }
+            if (kid_big < 0) return {0, 1, -1};
+            if (kid_big == kid_small) return {kid_big, 1, -1};
+            int ht = 1, bq = 1, hg = 1, nq = 1;
+            tile_dims(kernels[kid_big], G, max_q, ht, bq, hg, nq);
+            const int64_t ctas = int64_t(num_seqs) * h_kv * hg * nq;
+            return {ctas <= int64_t(sm_count) * 4 ? kid_small : kid_big, 1, -1};
         }
-        int kid, min_tiles, max_sp;
+
+        int kid = -1, min_tiles = 4, max_sp = 64;
         if (max_q == 1) {
-            kid = (G <= 8) ? K_DECODE_GQA8 : K_DECODE_M16;
+            // Prefer GQA<=8 specialized kernel when compatible, else any decode kernel
+            for (size_t i = 0; i < kernels.size(); ++i) {
+                const auto& k = kernels[i];
+                if (k.role != "decode") continue;
+                if (k.max_g > 0 && G > k.max_g) continue;
+                if (G <= 8 && k.block_m == 8) { kid = int(i); break; }
+                if (kid < 0) kid = int(i);
+            }
             min_tiles = (eff_kv <= 4096) ? 8 : 4;
             max_sp = 64;
         } else {
-            kid = K_VERIFY_M128N32;
+            kid = first_role_kernel("verify", G);
+            if (kid < 0) kid = first_role_kernel("decode", G);
             min_tiles = 2;
             max_sp = 94;
         }
-        const auto& spc = kSpecs[kid];
-        const int ht = choose_ht(G, max_q, spc.max_ht);
-        const int bq = spc.block_m / ht;
-        const int hg = (G + ht - 1) / ht;
-        const int nq = (max_q + bq - 1) / bq;
+        if (kid < 0) kid = 0;
+        const auto& spc = kernels[kid];
+        int ht = 1, bq = 1, hg = 1, nq = 1;
+        tile_dims(spc, G, max_q, ht, bq, hg, nq);
         const int base_ctas = std::max(1, num_seqs * h_kv * hg * nq);
         const int total_tiles = std::max(1, (eff_kv + spc.block_n - 1) / spc.block_n);
         const int max_useful = std::min(max_sp, std::max(1, total_tiles / min_tiles));
         int splits = 1;
-        if (max_useful > 1 && base_ctas < 2 * sm_count) {
+        if (spc.split_k && max_useful > 1 && base_ctas < 2 * sm_count) {
             splits = std::max(1, std::min((2 * sm_count) / base_ctas, max_useful));
         }
-        const int red = (splits > 1) ? ((int64_t(num_seqs) * max_q * h_q <= 128) ? 1 : 0) : -1;
+        const int red = (splits > 1) ? default_reducer_index(int64_t(num_seqs) * max_q * h_q) : -1;
         return {kid, splits, red};
     }
 
@@ -264,8 +353,8 @@ struct glptx_attn {
         const int G = a.h_q / a.h_kv;
         const bool can_split = (a.partial_o != 0 && a.partial_lse != 0 && a.max_splits > 1);
         const int sp_cap = can_split ? std::min(a.max_splits, 94) : 1;
-        const int default_red = (int64_t(a.total_q_tokens) * a.h_q <= 128) ? 1 : 0;
-        const bool try_both_red = (mode == tune::Mode::Max) && (int64_t(a.total_q_tokens) * a.h_q <= 512);
+        const int default_red = default_reducer_index(int64_t(a.total_q_tokens) * a.h_q);
+        const bool try_all_red = (mode == tune::Mode::Max) && (int64_t(a.total_q_tokens) * a.h_q <= 1024);
 
         auto add_unique = [&](Choice c) {
             if (c.splits <= 1) { c.splits = 1; c.reduce = -1; }
@@ -276,18 +365,16 @@ struct glptx_attn {
         };
 
         auto add_split_sweeps = [&](int kid, int min_tiles_per_split) {
-            const auto& spc = kSpecs[kid];
-            const int ht = choose_ht(G, a.max_q_len, spc.max_ht);
-            const int bq = spc.block_m / ht;
-            const int hg = (G + ht - 1) / ht;
-            const int nq = (a.max_q_len + bq - 1) / bq;
+            const auto& spc = kernels[kid];
+            int ht = 1, bq = 1, hg = 1, nq = 1;
+            tile_dims(spc, G, a.max_q_len, ht, bq, hg, nq);
             const int base_ctas = std::max(1, a.num_seqs * a.h_kv * hg * nq);
             const int total_tiles = std::max(1, (eff_kv + spc.block_n - 1) / spc.block_n);
             const int max_useful = std::min(sp_cap, std::max(1, total_tiles / std::max(1, min_tiles_per_split)));
 
             std::vector<int> sp_list;
             if (mode == tune::Mode::Max) {
-                static constexpr int kMaxSplits[] = {1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 14, 16, 20, 24, 32, 48, 64, 94};
+                static constexpr int kMaxSplits[] = {1, 2, 3, 4, 5, 6, 8, 10, 11, 12, 14, 16, 20, 23, 24, 32, 47, 48, 64, 94};
                 for (int s : kMaxSplits) {
                     if (s <= max_useful) sp_list.push_back(s);
                 }
@@ -305,11 +392,17 @@ struct glptx_attn {
                 if (max_useful > 1) sp_list.push_back(std::min(max_useful, 16));
             }
             for (int s : sp_list) {
+                // Canonicalize redundant splits (avoid launching empty-split CTAs when ceil(tiles/s) doesn't need all s splits)
+                if (s > 1) {
+                    const int tps = (total_tiles + s - 1) / s;
+                    s = (total_tiles + tps - 1) / tps;
+                }
                 if (s <= 1) {
                     add_unique({kid, 1, -1});
-                } else if (try_both_red) {
-                    add_unique({kid, s, 0});
-                    add_unique({kid, s, 1});
+                } else if (try_all_red) {
+                    for (size_t ri = 0; ri < reducers.size(); ++ri) {
+                        add_unique({kid, s, int(ri)});
+                    }
                 } else {
                     add_unique({kid, s, default_red});
                 }
@@ -317,29 +410,46 @@ struct glptx_attn {
         };
 
         if (a.max_q_len > 32) {
-            add_unique({K_PREFILL_M128N32, 1, -1});
-            add_unique({K_PREFILL_M64N64, 1, -1});
+            for (size_t i = 0; i < kernels.size(); ++i) {
+                if (kernels[i].role == "prefill") add_unique({int(i), 1, -1});
+            }
             return;
         }
         if (a.max_q_len == 1) {
-            add_split_sweeps(K_DECODE_M16, 2);
-            if (G <= 8) add_split_sweeps(K_DECODE_GQA8, 2);
+            for (size_t i = 0; i < kernels.size(); ++i) {
+                const auto& k = kernels[i];
+                if (k.role != "decode") continue;
+                if (k.max_g > 0 && G > k.max_g) continue;
+                const int min_tps = (k.lf.threads <= 32) ? 1 : 2;
+                add_split_sweeps(int(i), min_tps);
+            }
             return;
         }
-        // 2 <= max_q_len <= 32 (DFlash verify, drafter, small prefill)
-        add_split_sweeps(K_VERIFY_M128N32, 1);
-        add_split_sweeps(K_DECODE_M16, 2);
-        add_unique({K_PREFILL_M64N64, 1, -1});
-        add_unique({K_PREFILL_M128N32, 1, -1});
+        // 2 <= max_q_len <= 32 (verify, drafter, small prefill)
+        for (size_t i = 0; i < kernels.size(); ++i) {
+            const auto& k = kernels[i];
+            if (k.max_g > 0 && G > k.max_g) continue;
+            if (k.role == "verify") add_split_sweeps(int(i), 1);
+            else if (k.role == "decode") {
+                const int min_tps = (k.lf.threads <= 32) ? 1 : 2;
+                add_split_sweeps(int(i), min_tps);
+            }
+            else if (k.role == "prefill") add_unique({int(i), 1, -1});
+        }
     }
 
     CUresult launch_choice(const glptx_attn_args& a, glptx_detail::attn::Choice ch) const {
         using namespace glptx_detail::attn;
         const int G = a.h_q / a.h_kv;
-        if (ch.kernel == K_DECODE_GQA8 && G > 8) ch.kernel = K_DECODE_M16;
+        if (ch.kernel < 0 || ch.kernel >= int(kernels.size())) return CUDA_ERROR_INVALID_VALUE;
+        if (kernels[ch.kernel].max_g > 0 && G > kernels[ch.kernel].max_g) {
+            const int alt = first_role_kernel(kernels[ch.kernel].role.c_str(), G);
+            if (alt < 0) return CUDA_ERROR_INVALID_VALUE;
+            ch.kernel = alt;
+        }
 
-        const auto& spec = kSpecs[ch.kernel];
-        const auto& lf = kernels[ch.kernel];
+        const auto& spec = kernels[ch.kernel];
+        const auto& lf = spec.lf;
         if (!lf.func) return CUDA_ERROR_NOT_FOUND;
 
         int splits = spec.split_k ? std::max(1, ch.splits) : 1;
@@ -351,10 +461,11 @@ struct glptx_attn {
             }
         }
 
-        const uint32_t ht = uint32_t(choose_ht(G, a.max_q_len, spec.max_ht));
-        const uint32_t bq = uint32_t(spec.block_m) / ht;
-        const uint32_t hg = uint32_t((G + int(ht) - 1) / int(ht));
-        const uint32_t nq = uint32_t((a.max_q_len + int(bq) - 1) / int(bq));
+        int i_ht = 1, i_bq = 1, i_hg = 1, i_nq = 1;
+        tile_dims(spec, G, a.max_q_len, i_ht, i_bq, i_hg, i_nq);
+        const uint32_t ht = uint32_t(i_ht);
+        const uint32_t hg = uint32_t(i_hg);
+        const uint32_t nq = uint32_t(i_nq);
         const uint32_t page_shift = uint32_t(__builtin_ctz(uint32_t(a.page_size)));
         const uint32_t page_mask = uint32_t(a.page_size - 1);
         const uint32_t u_hq = uint32_t(a.h_q);
@@ -363,6 +474,7 @@ struct glptx_attn {
         int win = a.window_size;
         int causal = a.is_causal ? 1 : 0;
         float scale = a.scale_log2e;
+        float v_scale = a.v_scale;
 
         CUdeviceptr q = a.q, k = a.k_cache, v = a.v_cache, o = a.out;
         CUdeviceptr po = a.partial_o, plse = a.partial_lse;
@@ -373,21 +485,42 @@ struct glptx_attn {
         uint64_t sbt = a.sbt_seq;
 
         if (!spec.split_k) {
-            void* params[] = {
-                &q, &k, &v, &o, &cuq, &sl, &bt,
-                &scale, &win, &causal,
-                &sqt, &sqh, &sot, &soh,
-                &skb, &skp, &skh, &svb, &svp, &svh, &sbt,
-                const_cast<uint32_t*>(&nq), const_cast<uint32_t*>(&u_G),
-                const_cast<uint32_t*>(&ht), const_cast<uint32_t*>(&hg),
-                const_cast<uint32_t*>(&page_shift), const_cast<uint32_t*>(&page_mask),
-            };
+            void* params[30];
+            int idx = 0;
+            params[idx++] = &q;
+            params[idx++] = &k;
+            params[idx++] = &v;
+            params[idx++] = &o;
+            params[idx++] = &cuq;
+            params[idx++] = &sl;
+            params[idx++] = &bt;
+            params[idx++] = &scale;
+            if (kv_elem_bytes == 1) params[idx++] = &v_scale;
+            params[idx++] = &win;
+            params[idx++] = &causal;
+            params[idx++] = &sqt;
+            params[idx++] = &sqh;
+            params[idx++] = &sot;
+            params[idx++] = &soh;
+            params[idx++] = &skb;
+            params[idx++] = &skp;
+            params[idx++] = &skh;
+            params[idx++] = &svb;
+            params[idx++] = &svp;
+            params[idx++] = &svh;
+            params[idx++] = &sbt;
+            params[idx++] = const_cast<uint32_t*>(&nq);
+            params[idx++] = const_cast<uint32_t*>(&u_G);
+            params[idx++] = const_cast<uint32_t*>(&ht);
+            params[idx++] = const_cast<uint32_t*>(&hg);
+            params[idx++] = const_cast<uint32_t*>(&page_shift);
+            params[idx++] = const_cast<uint32_t*>(&page_mask);
             return cuLaunchKernel(lf.func,
                                   uint32_t(a.h_kv) * hg, nq, uint32_t(a.num_seqs),
                                   lf.threads, 1, 1, lf.shared_bytes, a.stream, params, nullptr);
         }
 
-        void* params[32];
+        void* params[34];
         int idx = 0;
         params[idx++] = &q;
         params[idx++] = &k;
@@ -399,6 +532,7 @@ struct glptx_attn {
         params[idx++] = &sl;
         params[idx++] = &bt;
         params[idx++] = &scale;
+        if (kv_elem_bytes == 1) params[idx++] = &v_scale;
         params[idx++] = &win;
         params[idx++] = &causal;
         params[idx++] = &splits;
@@ -427,18 +561,17 @@ struct glptx_attn {
                                      lf.threads, 1, 1, lf.shared_bytes, a.stream, params, nullptr);
         if (st != CUDA_SUCCESS || splits <= 1) return st;
 
-        const int red_id = (ch.reduce == 0 || ch.reduce == 1)
+        const int red_id = (ch.reduce >= 0 && ch.reduce < int(reducers.size()))
             ? ch.reduce
-            : ((int64_t(a.total_q_tokens) * a.h_q <= 128) ? 1 : 0);
-        const uint32_t dc = (red_id == 1) ? 2u : 1u;
-        const auto& rf = reducers[red_id];
+            : default_reducer_index(int64_t(a.total_q_tokens) * a.h_q);
+        const auto& red = reducers[red_id];
         void* rparams[] = {
             &po, &plse, &o, &sot, &soh,
             const_cast<uint32_t*>(&u_hq), &splits, const_cast<uint32_t*>(&u_max_sp),
         };
-        return cuLaunchKernel(rf.func,
-                              uint32_t(a.total_q_tokens), u_hq, dc,
-                              rf.threads, 1, 1, rf.shared_bytes, a.stream, rparams, nullptr);
+        return cuLaunchKernel(red.lf.func,
+                              uint32_t(a.total_q_tokens), u_hq, red.dim_chunks,
+                              red.lf.threads, 1, 1, red.lf.shared_bytes, a.stream, rparams, nullptr);
     }
 
     glptx_detail::attn::Choice resolve_choice(const glptx_attn_args& a, int eff_kv) const {
@@ -449,7 +582,6 @@ struct glptx_attn {
         const BucketKey group{bb, qb, kvb, a.h_q, a.h_kv, a.is_causal ? 1 : 0, qb};
         const auto mode = tuner.options->policy.load();
 
-        // Lock-free fast path (serves manifest winners and previously tuned shapes).
         if (auto* hit = selected.find(group, mode)) return hit->choice;
 
         std::lock_guard<std::mutex> guard(writer);
@@ -498,33 +630,34 @@ struct glptx_attn {
         std::vector<std::string> names;
         names.reserve(cands.size());
         for (size_t i = 0; i < cands.size(); ++i) {
-            names.push_back(cands[i].label());
+            names.push_back(choice_label(cands[i]));
             if (cands[i] == heur) pilot = i;
         }
 
+        const size_t hd = size_t(head_dim);
+        const size_t kv_eb = size_t(kv_elem_bytes);
         const size_t q_bytes = size_t(a.total_q_tokens) * size_t(a.sq_tok) * sizeof(uint16_t);
         const size_t out_bytes = size_t(a.total_q_tokens) * size_t(a.so_tok) * sizeof(uint16_t);
-        const size_t active_kv_bytes = size_t(a.num_seqs) * size_t(eff_kv) * size_t(a.h_kv) * 128u * 4u;
+        const size_t active_kv_bytes = size_t(a.num_seqs) * size_t(eff_kv) * size_t(a.h_kv) * hd * 2u * kv_eb;
         const size_t po_bytes = (a.partial_o && a.max_splits > 1)
-            ? size_t(a.total_q_tokens) * size_t(a.h_q) * size_t(a.max_splits) * 128u * sizeof(uint16_t)
+            ? size_t(a.total_q_tokens) * size_t(a.h_q) * size_t(a.max_splits) * hd * sizeof(uint16_t)
             : 0;
         const size_t plse_bytes = (a.partial_lse && a.max_splits > 1)
             ? size_t(a.total_q_tokens) * size_t(a.h_q) * size_t(a.max_splits) * sizeof(float)
             : 0;
 
-        // Detect whether K/V caches can be cleanly cloned per layer (up to 2 GiB per layer).
         bool clone_kv = false;
         bool interleaved_kv = false;
         size_t kv_total_bytes = 0, k_bytes = 0, v_bytes = 0;
         if (a.kv_pool_blocks > 0 && a.sk_blk > 0 && a.sv_blk > 0) {
             const uint64_t diff = (a.v_cache >= a.k_cache) ? (a.v_cache - a.k_cache) : (a.k_cache - a.v_cache);
-            if (a.sk_blk == a.sv_blk && diff > 0 && diff < a.sk_blk * sizeof(uint16_t)) {
+            if (a.sk_blk == a.sv_blk && diff > 0 && diff < a.sk_blk * kv_eb) {
                 interleaved_kv = true;
-                kv_total_bytes = size_t(a.kv_pool_blocks) * size_t(a.sk_blk) * sizeof(uint16_t);
+                kv_total_bytes = size_t(a.kv_pool_blocks) * size_t(a.sk_blk) * kv_eb;
                 clone_kv = (kv_total_bytes <= (size_t(2) << 30));
             } else {
-                k_bytes = size_t(a.kv_pool_blocks) * size_t(a.sk_blk) * sizeof(uint16_t);
-                v_bytes = size_t(a.kv_pool_blocks) * size_t(a.sv_blk) * sizeof(uint16_t);
+                k_bytes = size_t(a.kv_pool_blocks) * size_t(a.sk_blk) * kv_eb;
+                v_bytes = size_t(a.kv_pool_blocks) * size_t(a.sv_blk) * kv_eb;
                 clone_kv = (k_bytes + v_bytes <= (size_t(2) << 30));
             }
         }
@@ -577,7 +710,7 @@ struct glptx_attn {
             : a.max_kv_len;
 
         glptx_detail::attn::Choice ch;
-        if (a.force_kernel >= 0 && a.force_kernel < glptx_detail::attn::K_COUNT) {
+        if (a.force_kernel >= 0 && a.force_kernel < int(kernels.size())) {
             ch.kernel = a.force_kernel;
             ch.splits = (a.force_splits > 0) ? a.force_splits : 1;
             ch.reduce = a.force_reduce;
@@ -595,7 +728,7 @@ inline std::unique_ptr<glptx_attn> open_attention_manifest(
         const char* manifest_path, const char* autotune_mode = nullptr, bool retune = false) {
     require(manifest_path && *manifest_path, "Missing attention manifest path");
     fs::path path(manifest_path);
-    json doc = json::parse(read_file(path));
+    json doc = read_json_file(path);
     require(doc.at("schema") == 1 && doc.at("kernel_type") == "attention",
             "Invalid attention manifest schema");
     const std::string target = doc.at("target").get<std::string>();
@@ -606,6 +739,10 @@ inline std::unique_ptr<glptx_attn> open_attention_manifest(
     CUdevice dev = 0;
     check(cuCtxGetDevice(&dev), "cuCtxGetDevice");
     const auto& info = device_info(dev);
+    const fs::path abs_path = fs::absolute(path);
+    check_architecture(abs_path.parent_path().parent_path(), info);
+    require(target == info.target,
+            "Attention manifest target mismatch: expected " + info.target + ", got " + target);
 
     auto opts = std::make_shared<tune::Options>(tune::mode(autotune_mode));
     opts->device = dev;
@@ -614,25 +751,67 @@ inline std::unique_ptr<glptx_attn> open_attention_manifest(
     auto out = std::make_unique<glptx_attn>(std::move(opts), retune);
     out->ctx = ctx;
     out->sm_count = info.sms;
+    out->head_dim = doc.at("head_dim").get<int>();
+    require(out->head_dim > 0 && (out->head_dim % 16) == 0, "Invalid attention head_dim in manifest");
+    const std::string kv_dtype = doc.value("kv_dtype", std::string("bf16"));
+    if (kv_dtype == "fp8_e4m3") {
+        out->kv_elem_bytes = 1;
+    } else if (kv_dtype == "bf16") {
+        out->kv_elem_bytes = 2;
+    } else {
+        throw std::runtime_error("Unsupported attention manifest kv_dtype: " + kv_dtype);
+    }
+    auto check_buckets = [](const std::vector<int>& bs, const char* name) {
+        require(!bs.empty(), std::string("Empty attention bucket list: ") + name);
+        for (int val : bs) require(val > 0, std::string("Non-positive attention bucket in ") + name);
+    };
     out->b_buckets = doc.at("b_buckets").get<std::vector<int>>();
     out->q_buckets = doc.at("q_buckets").get<std::vector<int>>();
     out->kv_buckets = doc.at("kv_buckets").get<std::vector<int>>();
+    check_buckets(out->b_buckets, "b_buckets");
+    check_buckets(out->q_buckets, "q_buckets");
+    check_buckets(out->kv_buckets, "kv_buckets");
 
-    const fs::path dir = path.parent_path();
+    const fs::path dir = abs_path.parent_path();
+    bool has_m16_decode = false;
     for (const auto& v : doc.at("variants")) {
         const std::string role = v.at("role").get<std::string>();
-        if (role == "reduce_c1") {
-            out->reducers[0] = glptx_detail::attn::load_ptx_func(dir, v, target);
-        } else if (role == "reduce_c2") {
-            out->reducers[1] = glptx_detail::attn::load_ptx_func(dir, v, target);
+        if (role == "decode" && v.value("block_m", 0) >= 16) has_m16_decode = true;
+    }
+    for (const auto& v : doc.at("variants")) {
+        const std::string role = v.at("role").get<std::string>();
+        if (role.rfind("reduce_c", 0) == 0) {
+            glptx_detail::attn::ReducerEntry re;
+            re.name = role.substr(7);
+            const int dc = v.value("dim_chunks", std::stoi(role.substr(8)));
+            require(dc >= 1 && dc <= 64, "Invalid attention reducer dim_chunks");
+            re.dim_chunks = uint32_t(dc);
+            auto psizes = glptx_detail::attn::expected_attn_param_sizes(true, false, false, out->kv_elem_bytes);
+            re.lf = glptx_detail::attn::load_ptx_func(dir, v, target, psizes);
+            out->reducers.push_back(std::move(re));
         } else {
-            const int kid = glptx_detail::attn::kernel_id_from_file(v.at("file").get<std::string>());
-            out->kernels[kid] = glptx_detail::attn::load_ptx_func(dir, v, target);
+            require(role == "prefill" || role == "verify" || role == "decode",
+                    "Unknown attention variant role: " + role);
+            glptx_detail::attn::KernelEntry ke;
+            ke.file = v.at("file").get<std::string>();
+            ke.role = role;
+            ke.block_m = v.at("block_m").get<int>();
+            ke.block_n = v.at("block_n").get<int>();
+            ke.max_ht = v.value("max_ht", std::min(ke.block_m, 16));
+            ke.split_k = v.value("split_k", role == "verify" || role == "decode");
+            ke.has_nq = v.value("has_nq", role == "prefill" || role == "verify");
+            ke.max_g = v.value("max_g", (role == "decode" && ke.block_m == 8 && has_m16_decode) ? 8 : 0);
+            require(ke.block_m > 0 && ke.block_n > 0 && ke.max_ht > 0 &&
+                    (ke.max_ht & (ke.max_ht - 1)) == 0 && (ke.block_m % ke.max_ht) == 0 && ke.max_g >= 0,
+                    "Invalid attention tile constraints in manifest for " + ke.file);
+            auto psizes = glptx_detail::attn::expected_attn_param_sizes(
+                false, ke.split_k, ke.has_nq, out->kv_elem_bytes);
+            ke.lf = glptx_detail::attn::load_ptx_func(dir, v, target, psizes);
+            out->kernels.push_back(std::move(ke));
         }
     }
-    for (int i = 0; i < glptx_detail::attn::K_COUNT; ++i)
-        require(out->kernels[i].func != nullptr, std::string("Missing attention kernel ") + glptx_detail::attn::kSpecs[i].name);
-    require(out->reducers[0].func && out->reducers[1].func, "Missing attention split-K reducer");
+    require(!out->kernels.empty(), "Missing attention kernels in manifest");
+    require(!out->reducers.empty(), "Missing attention split-K reducer in manifest");
 
     if (!retune && doc.contains("autotuned_shapes")) {
         for (const auto& prof : doc.at("autotuned_shapes")) {
@@ -650,11 +829,10 @@ inline std::unique_ptr<glptx_attn> open_attention_manifest(
                 glptx_detail::attn::BucketKey bk{};
                 if (!glptx_detail::attn::parse_bucket_key(kstr, bk)) continue;
                 glptx_detail::attn::Choice ch;
-                ch.kernel = glptx_detail::attn::kernel_id_from_file(val.at("kernel").get<std::string>());
+                ch.kernel = out->find_kernel(val.at("kernel").get<std::string>());
                 ch.splits = val.value("splits", 1);
                 if (val.contains("reduce")) {
-                    const std::string rs = val.at("reduce").get<std::string>();
-                    ch.reduce = (rs == "c2") ? 1 : (rs == "c1" ? 0 : -1);
+                    ch.reduce = out->find_reducer(val.at("reduce").get<std::string>());
                 }
                 auto* entry = out->store_choice(ch);
                 out->selected.add(bk, tune::Mode::Disabled, entry);

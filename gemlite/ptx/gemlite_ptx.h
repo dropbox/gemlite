@@ -262,6 +262,7 @@ typedef struct {
     int force_splits;  // <=0 = manifest/auto, >0 = explicit split count
     int force_reduce;  // -1 = manifest/auto, 0 = c1, 1 = c2
     float scale_log2e;
+    float v_scale;
     unsigned long long sq_tok, sq_head, so_tok, so_head;
     unsigned long long sk_blk, sk_pos, sk_head;
     unsigned long long sv_blk, sv_pos, sv_head;

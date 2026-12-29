@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""GemLite PTX Attention Backend for vLLM (sm_120a, head_dim=128, bfloat16).
+"""GemLite PTX Attention Backend for vLLM (sm_120a, head_dim=128/256/512, BF16 & FP8-E4M3 KV).
 
 Supports target models (prefill, decode, speculative verify, full causal and
 sliding-window attention) and non-causal speculative drafters (e.g. DFlash2)
@@ -28,7 +28,7 @@ from vllm.v1.attention.backend import (
 from vllm.v1.attention.backends.utils import get_num_attention_heads_from_layers
 from vllm.v1.kv_cache_interface import AttentionSpec
 
-from gemlite.ptx.attention import ptx_attention_submit
+from gemlite.ptx.attention import SUPPORTED_HEAD_DIMS, ptx_attention_submit
 
 logger = init_logger(__name__)
 
@@ -86,7 +86,10 @@ class GemlitePtxAttentionMetadataBuilder(
         self.num_heads_kv = kv_cache_spec.num_kv_heads
         self.headdim = kv_cache_spec.head_size
         self._po_flat, self._plse_flat = _get_splitk_scratch(device)
-        self._total_token_split_slots = self._plse_flat.numel() // self.num_heads_q
+        self._total_token_split_slots = min(
+            self._plse_flat.numel() // self.num_heads_q,
+            self._po_flat.numel() // (self.num_heads_q * self.headdim),
+        )
 
     def build_for_cudagraph_capture(
         self, common_attn_metadata: CommonAttentionMetadata
@@ -121,8 +124,8 @@ class GemlitePtxAttentionMetadataBuilder(
                 partial_lse = self._plse_flat[:used_lse].view(
                     num_actual_tokens, self.num_heads_q, max_sp
                 )
-                partial_o = self._po_flat[: used_lse * 128].view(
-                    num_actual_tokens, self.num_heads_q, max_sp, 128
+                partial_o = self._po_flat[: used_lse * self.headdim].view(
+                    num_actual_tokens, self.num_heads_q, max_sp, self.headdim
                 )
 
         return GemlitePtxAttentionMetadata(
@@ -145,7 +148,7 @@ class GemlitePtxAttentionMetadataBuilder(
 
 class GemlitePtxAttentionBackend(AttentionBackend):
     supported_dtypes: ClassVar[list[torch.dtype]] = [torch.bfloat16]
-    supported_kv_cache_dtypes: ClassVar[list[CacheDType]] = ["auto", "bfloat16"]
+    supported_kv_cache_dtypes: ClassVar[list[CacheDType]] = ["auto", "bfloat16", "fp8", "fp8_e4m3"]
     forward_includes_kv_cache_update: bool = False
 
     @staticmethod
@@ -174,7 +177,7 @@ class GemlitePtxAttentionBackend(AttentionBackend):
 
     @classmethod
     def supports_head_size(cls, head_size: int) -> bool:
-        return head_size == 128
+        return head_size in SUPPORTED_HEAD_DIMS
 
     @classmethod
     def supports_sliding_window(cls) -> bool:
@@ -212,8 +215,10 @@ class GemlitePtxAttentionImpl(AttentionImpl):
         kv_sharing_target_layer_name: str | None = None,
         sinks: torch.Tensor | None = None,
     ) -> None:
-        if head_size != 128:
-            raise ValueError(f"GEMLITE_PTX attention requires head_size=128, got {head_size}")
+        if head_size not in SUPPORTED_HEAD_DIMS:
+            raise ValueError(
+                f"GEMLITE_PTX attention requires head_size in {SUPPORTED_HEAD_DIMS}, got {head_size}"
+            )
         if alibi_slopes is not None:
             raise NotImplementedError("GEMLITE_PTX attention does not support ALiBi slopes")
         if logits_soft_cap is not None and logits_soft_cap != 0:
@@ -222,8 +227,10 @@ class GemlitePtxAttentionImpl(AttentionImpl):
             raise NotImplementedError("GEMLITE_PTX attention does not support attention sinks")
         if attn_type != AttentionType.DECODER:
             raise NotImplementedError(f"GEMLITE_PTX attention only supports DECODER, got {attn_type}")
-        if kv_cache_dtype not in ("auto", "bfloat16"):
-            raise ValueError(f"GEMLITE_PTX attention requires BF16 KV cache, got {kv_cache_dtype}")
+        if kv_cache_dtype not in ("auto", "bfloat16", "fp8", "fp8_e4m3"):
+            raise ValueError(
+                f"GEMLITE_PTX attention requires BF16 or FP8 E4M3 KV cache, got {kv_cache_dtype}"
+            )
 
         self.num_heads = num_heads
         self.head_size = head_size
@@ -231,6 +238,7 @@ class GemlitePtxAttentionImpl(AttentionImpl):
         self.num_kv_heads = num_kv_heads
         self.window_size = int(sliding_window) if sliding_window is not None else -1
         self.kv_cache_dtype = kv_cache_dtype
+        self._is_fp8_kv = kv_cache_dtype in ("fp8", "fp8_e4m3")
         self.kv_sharing_target_layer_name = kv_sharing_target_layer_name
         self.attn_type = attn_type
         self.dcp_world_size = 1
@@ -279,9 +287,13 @@ class GemlitePtxAttentionImpl(AttentionImpl):
         if n <= 0:
             return output
 
+        if self._is_fp8_kv and kv_cache.dtype != torch.float8_e4m3fn:
+            kv_cache = kv_cache.view(torch.float8_e4m3fn)
         k_cache, v_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
         q_in = query if query.shape[0] == n else query[:n]
         o_out = output if output.shape[0] == n else output[:n]
+        k_scale = float(getattr(layer, "_k_scale_float", 1.0)) if self._is_fp8_kv else 1.0
+        v_scale = float(getattr(layer, "_v_scale_float", 1.0)) if self._is_fp8_kv else 1.0
 
         ptx_attention_submit(
             q_in,
@@ -298,6 +310,8 @@ class GemlitePtxAttentionImpl(AttentionImpl):
             attn_metadata.causal,
             attn_metadata.partial_o,
             attn_metadata.partial_lse,
+            k_scale=k_scale,
+            v_scale=v_scale,
         )
         return output
 
@@ -327,7 +341,7 @@ def install_gemlite_ptx_attention_auto_select() -> None:
 
     Any explicit user override (e.g. --attention-backend TRITON_ATTN or FLASHINFER)
     passes selected_backend != None and bypasses this hook untouched. Incompatible
-    layers (non-SM120, head_size != 128, FP8 KV cache, MLA, sinks, etc.) fall
+    layers (non-SM120, unsupported head_size, unsupported KV dtype, MLA, sinks, etc.) fall
     through cleanly to vLLM's default platform selector and log why once per config.
     """
     global _AUTO_SELECT_INSTALLED
@@ -408,4 +422,42 @@ def install_gemlite_ptx_attention_auto_select() -> None:
         return fallback
 
     CudaPlatform.get_attn_backend_cls = classmethod(_gemlite_get_attn_backend_cls)
+
+    from vllm.config.vllm import VllmConfig
+
+    orig_try_verify = VllmConfig.try_verify_and_update_config
+
+    def _gemlite_try_verify_and_update_config(self) -> None:
+        attn_cfg = getattr(self, "attention_config", None)
+        user_selected = attn_cfg.backend if attn_cfg is not None else None
+        orig_try_verify(self)
+        if user_selected is not None or attn_cfg is None or attn_cfg.backend is None:
+            return
+        model_cfg = getattr(self, "model_config", None)
+        cache_cfg = getattr(self, "cache_config", None)
+        if model_cfg is None or cache_cfg is None:
+            return
+        if getattr(model_cfg, "use_mla", False) or getattr(model_cfg, "rswa_window", None) is not None:
+            return
+        cap = current_platform.get_device_capability()
+        if cap is None or not GemlitePtxAttentionBackend.supports_compute_capability(cap):
+            return
+        if not GemlitePtxAttentionBackend.supports_dtype(model_cfg.dtype):
+            return
+        if not GemlitePtxAttentionBackend.supports_kv_cache_dtype(cache_cfg.cache_dtype):
+            return
+        arch_cfg = getattr(model_cfg, "model_arch_config", None)
+        if arch_cfg is not None:
+            n_layers = getattr(arch_cfg, "total_num_hidden_layers", 0)
+            for idx in range(n_layers):
+                hs = getattr(arch_cfg[idx], "head_size", None)
+                if hs is not None and not GemlitePtxAttentionBackend.supports_head_size(hs):
+                    return
+        logger.info(
+            "GemLite PTX attention clearing model-default backend %s for auto-selection",
+            attn_cfg.backend.name,
+        )
+        attn_cfg.backend = None
+
+    VllmConfig.try_verify_and_update_config = _gemlite_try_verify_and_update_config
     _AUTO_SELECT_INSTALLED = True

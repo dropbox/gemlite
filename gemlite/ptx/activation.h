@@ -16,7 +16,7 @@ struct QuantKernel {
         : ctx(d.ctx), max_grid_y(device_info(d.options->device).max_grid_y),
           adapter(d.quantizer->make(row,variant,device_info(d.options->device))), file(variant.at("file")) {
         fs::path filename = file;
-        require(filename == filename.filename() && filename.extension() == ".ptx", "Invalid activation path");
+        require(!file.empty() && file != "." && file != ".." && filename == filename.filename() && filename.extension() == ".ptx", "Invalid activation path");
         path = d.quant_dir / filename;
         checksum = variant.at("body_sha256").get<std::string>();
     }

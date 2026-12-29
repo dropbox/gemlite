@@ -54,7 +54,7 @@ Contract validate(const json& h, const glptx_format& f) {
             "Unexpected persistent PTX scheduler");
     if (!launch.contains("abi")) {
         // Read-only compatibility for Triton baseline exports and v0 bundles.
-        static const json base = json::parse(legacy_abi);
+        static const json base = parse_json(legacy_abi);
         json expect = base;
         if (packed) expect.push_back(json::array({"maps", "tensormap[5]"}));
         require(launch.at("params") == expect && cfg.at("use_tma") == packed, "Invalid legacy ABI");
