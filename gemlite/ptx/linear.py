@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Dense PTX inference. The PyTorch operator boundary is only needed during tracing."""
 import ctypes as ct
 import weakref

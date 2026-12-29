@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Offline reference dimensions, independent of GPU and quantization format."""
 import argparse
 import json

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
 // Minimal zero-dependency RFC 8259 JSON parser and serializer for GemLite PTX.
 #pragma once
 

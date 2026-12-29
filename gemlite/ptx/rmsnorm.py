@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Row-wise RMSNorm fused with quantization into native PTX input layouts."""
 
 from functools import lru_cache

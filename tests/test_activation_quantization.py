@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 import unittest
 from functools import partial
 from unittest.mock import patch

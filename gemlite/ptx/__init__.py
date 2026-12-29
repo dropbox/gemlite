@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """GemLite tensor frontend for the standalone CUDA Driver API library."""
 
 import ctypes as ct
@@ -620,10 +621,15 @@ def _large_linear(path, x, weights, bias, n, k, *, ordered=False, scales=None, a
     """Split rows for int32 indexing, retaining existing quantization when supplied."""
     chunk = _row_chunk(n, k)
     flat = x.view(-1, x.shape[-1])
+    expected_nd = (*x.shape[:-1], n)
     if out is None:
-        out = x.new_empty((flat.size(0), n), dtype=torch.bfloat16)
-    elif out.shape != (flat.size(0), n):
-        raise ValueError("Invalid PTX output shape for chunked GEMM")
+        flat_out = x.new_empty((flat.size(0), n), dtype=torch.bfloat16)
+    else:
+        if out.shape not in (expected_nd, (flat.size(0), n)):
+            raise ValueError("Invalid PTX output shape for chunked GEMM")
+        if out.dtype != torch.bfloat16 or out.device != x.device or not out.is_contiguous():
+            raise ValueError("Invalid PTX output buffer for chunked GEMM")
+        flat_out = out.view(flat.size(0), n)
     b, sb = weights
     for start in range(0, flat.size(0), chunk):
         part = flat[start:start+chunk]
@@ -641,7 +647,7 @@ def _large_linear(path, x, weights, bias, n, k, *, ordered=False, scales=None, a
             else:
                 sa = scales[start:start + len(part)].contiguous()
                 sa = sa.view(plan._scale_shape(sa))
-        plan(a, b, sa, sb, alpha, out=out[start:start+chunk])
+        plan(a, b, sa, sb, alpha, out=flat_out[start:start+chunk])
     if bias is not None:
-        out.add_(bias)
-    return out.view(*x.shape[:-1], n)
+        flat_out.add_(bias)
+    return flat_out.view(*x.shape[:-1], n)

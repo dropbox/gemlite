@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """gemlite LinearMethod schemes: FP8 block / per-tensor, NVFP4, MXFP4,
 INT8 (A16W8, A8W8), A16Wn GPTQ/HQQ, A16Wn AWQ, GGUF, and compressed-tensors
 wrappers for NVFP4/MXFP4/MXFP8."""

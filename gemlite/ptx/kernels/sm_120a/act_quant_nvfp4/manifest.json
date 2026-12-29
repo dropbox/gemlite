@@ -1239,19 +1239,19 @@
   "variants": [
     {
       "file": "act_quant_1x1024.ptx",
-      "body_sha256": "d80c4cf21f204581bd494a44802a1edb75fa76406945166abc008c5ab4d0a4c3",
+      "body_sha256": "99214799e5afaf5ca7e8bed0477d21d7653c79aeba0b219936f9b233ee7de87c",
       "threads": 0,
       "decode_vectors": 1
     },
     {
       "file": "act_quant_1x512.ptx",
-      "body_sha256": "7d0b598043f383ca320fffe8cf5ad8a5018b9990258f46bd0125453ad8b1c287",
+      "body_sha256": "2bb214b07c9b2e1d0673bc10b91171260bc72e0b244e70171014070415d179f3",
       "threads": 64,
       "decode_vectors": 2
     },
     {
       "file": "act_quant_1x2048.ptx",
-      "body_sha256": "c97e42e2e826c61be5d08d4bda261282daa3fe833f35b793ead8b5cc4aad60a7",
+      "body_sha256": "e7d84d66b10a9a5a57021cbcc69b570b90be9e918f9542a079c2e20543df4821",
       "threads": 256,
       "decode_vectors": 1
     }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
 #pragma once
 
 // Device identity is stable for a CUDA ordinal within a process. Modules,

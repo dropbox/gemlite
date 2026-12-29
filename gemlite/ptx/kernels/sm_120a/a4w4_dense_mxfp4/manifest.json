@@ -153,7 +153,7 @@
         ]
       ],
       "shared_bytes": 39040,
-      "body_sha256": "e081f356a50b2c74f1915456c9abc557ff85b2686f325e0e070147017868f021"
+      "body_sha256": "657dc264721b3730f98ce26838c68e217a0bfe4eda8d0ada4c16b41a2893e3da"
     },
     {
       "id": "gemm_128x128x128_v2",
@@ -355,7 +355,7 @@
         ]
       ],
       "shared_bytes": 93312,
-      "body_sha256": "5787ded2c54a17c2ecd537f04a7d3bb991b5b95dcaaf4cccf0b3c1a22940a2a3"
+      "body_sha256": "1c1bb2bd3a0f8cbb273af4bb6fb6ecd875e665d0d32c822f9fc05406d44d51db"
     },
     {
       "id": "gemm_128x256x128_v2",
@@ -562,7 +562,7 @@
         ]
       ],
       "shared_bytes": 101376,
-      "body_sha256": "3f8b1d39bdc3751625e88ab53a4c1b6da69d65c63603df1abed05f27a24a127d",
+      "body_sha256": "82f4f2f5950f4a9489f9aebdb3a93c19cc9b0c7b5e108e7327778a9a01053121",
       "scheduler": "grid_stride"
     },
     {
@@ -766,7 +766,7 @@
         ]
       ],
       "shared_bytes": 101376,
-      "body_sha256": "5e4c0e64dbbac934fd36894332bf520f3637b78a5b1804e8a36021723a72c5b4",
+      "body_sha256": "c26a07750883ed6001458e635d52c895071b2a95b2f2621514749e38ac610069",
       "scheduler": "grid_stride"
     },
     {
@@ -864,7 +864,7 @@
         ]
       ],
       "shared_bytes": 93312,
-      "body_sha256": "9fa083cfd093babfcdc67a5592f1592ff3a0cdc8a6e7ec82e572304d291cbb42"
+      "body_sha256": "82804cb60a59e6ddec5685858c04b567af4611308f382ed131126c652c4ede5d"
     },
     {
       "id": "gemm_16x32x128",
@@ -1011,7 +1011,7 @@
         ]
       ],
       "shared_bytes": 24576,
-      "body_sha256": "1d543181c3fe58a01bc5c9fd7c8bea759ae5c6cee16206c808642f8db4b7a6a9"
+      "body_sha256": "77de085a1efb9db2e2d5f0b14b4d2faff1120bc9725c7e82bcc73a9f1a7f063c"
     },
     {
       "id": "gemm_32x64x128",
@@ -1168,7 +1168,7 @@
         ]
       ],
       "shared_bytes": 49152,
-      "body_sha256": "82bbfd153bdbfd77bdc83a10d49694fb94aad45848290bd663637fca6e62ecc2"
+      "body_sha256": "a0482f2e746647d43f0cb82f654bf0d5e058c203652400be64497c7296463f00"
     },
     {
       "id": "gemm_64x128x128",
@@ -1295,7 +1295,7 @@
         ]
       ],
       "shared_bytes": 28800,
-      "body_sha256": "f160e5e438e519a10c8e32e89aadaa3659062f3abd4f7dfe57dfe4b05ed32e84"
+      "body_sha256": "5309fbb9e3b2ccfd6cb0641e4ba3e1f30602fb306fb9136571ac0e3990027b1b"
     },
     {
       "id": "gemm_64x64x128",
@@ -1377,7 +1377,7 @@
         ]
       ],
       "shared_bytes": 46208,
-      "body_sha256": "e01643fdb463ea4bdfe664d305de5b6c151bfc4a7eabfe8299f3dfd86ad3b463"
+      "body_sha256": "b7a4bc34f5497a48f5f76b9ba8ddbea37d4be9a8950b673ac7643f6c3b4634c8"
     },
     {
       "id": "gemm_8x32x128",
@@ -1539,7 +1539,7 @@
         ]
       ],
       "shared_bytes": 20480,
-      "body_sha256": "c9837383b01bed67d1b2382a964470f1223f462fa756b3af4f6588a52d83c88f"
+      "body_sha256": "c33c2d912567ec61edb5fd49537b5f574c9097450cb0dab74bb72c689ae4f587"
     },
     {
       "id": "gemm_splitk_16x32x128",
@@ -1733,7 +1733,7 @@
         ]
       ],
       "shared_bytes": 49152,
-      "body_sha256": "f811550f7c88f7dd42d78f2fbcf76280ae86d18d9c4d2fb874b2cbbb71ec5ee1"
+      "body_sha256": "d7ddcba0e00ec5d5b8bfb994be13217e47ed61ab96ca5765faa0ecd10af1d543"
     },
     {
       "id": "gemm_splitk_8x32x128",
@@ -2047,7 +2047,7 @@
         ]
       ],
       "shared_bytes": 40960,
-      "body_sha256": "99538b204aae96aa3d49472996df8a491f1a76db776d40726527487d67d59469"
+      "body_sha256": "d21e653916201b498cb8de00fe1567463d994c46b478e3eca7704171ac35800a"
     },
     {
       "id": "gemm_streamk_128x256x128",
@@ -2244,7 +2244,7 @@
         ]
       ],
       "shared_bytes": 101376,
-      "body_sha256": "093206983535f46322f40cf9a60075cef5b1d6536482b105aa49bcf9cda78dfe",
+      "body_sha256": "e745a83b2aa7c9a9689ce978ab031d1f26bce857ee035a162d0310a55b900ad4",
       "scheduler": "stream_k"
     },
     {
@@ -2383,7 +2383,7 @@
         ]
       ],
       "shared_bytes": 1024,
-      "body_sha256": "ce4526c7d4542f2d4c76530b969bda406505024d76327ba1d2c9be4e41ed2f0d"
+      "body_sha256": "e82bc68227ee43436cca0526838256a1a98f8ce53914d2879949cb404526186c"
     },
     {
       "id": "gemv_1x16x128_v2",
@@ -2541,7 +2541,7 @@
         ]
       ],
       "shared_bytes": 512,
-      "body_sha256": "924833e305111c1768a5a38f1cf4516de97d075c3319d367954e1dff1c5b1913"
+      "body_sha256": "c52bea762c1fbfc4ed44bbe4f68f6a64013800ec567622b90f54b4d426d827c9"
     },
     {
       "id": "gemv_2x32x128",
@@ -2699,7 +2699,7 @@
         ]
       ],
       "shared_bytes": 4096,
-      "body_sha256": "275fca38bf711e08241968b96b1669501ddc5a13799374114bb923ea8005f3dd"
+      "body_sha256": "d1cc0f76b5baed75c86670b705e13a790a794da02bc51ae38a59a28343d5c71f"
     },
     {
       "id": "gemm_64x64x256",
@@ -2892,7 +2892,7 @@
         ]
       ],
       "shared_bytes": 73856,
-      "body_sha256": "1da44545c14c8c36ab07184fe2f81782bca6ff1e7dbb927147a674ccc7abfb0b"
+      "body_sha256": "6d986b349e2291a27e14f8e812ad298992a91ce20c7c5cd362ab53ee6b1aba82"
     },
     {
       "id": "gemm_64x128x256",
@@ -3210,7 +3210,7 @@
         ]
       ],
       "shared_bytes": 80000,
-      "body_sha256": "e76b2ff0c481f8d388665aa886f481aab57d27da69417c828e943dd4283b146e"
+      "body_sha256": "4299c3756ff204cb7c1487ab7e6d15a7c05779bd0f5948c45e27f92e512e9a26"
     },
     {
       "id": "gemm_128x128x256",
@@ -3283,7 +3283,7 @@
         ]
       ],
       "shared_bytes": 69760,
-      "body_sha256": "f19d687a5aebaa366939eda1c448d0a7cf98d419bbd77e1bfac2c941f25c37c6"
+      "body_sha256": "20be53335aa12fba367c10e523ed5d953fa762ac81098b866fe049801e628c5d"
     },
     {
       "id": "gemm_splitk_64x64x256",
@@ -3358,7 +3358,7 @@
         ]
       ],
       "shared_bytes": 73856,
-      "body_sha256": "101f57df04d9b14e82fa0be20bdea0b86f0d26cb3895aa75edb08f012d31c09c",
+      "body_sha256": "ed9f8cd2779f73bbaebb3f200c0f5534cdec9b640a24f0761622e60acceffb03",
       "scheduler": "split_k"
     },
     {
@@ -3391,7 +3391,7 @@
         ]
       ],
       "shared_bytes": 39040,
-      "body_sha256": "0bafa11528b25e5bc6acbce3d2ced5f70f882e4014acdca8642a66692f5ae632"
+      "body_sha256": "70d4befaf5fddc724a7cd727e44873b591c73199d9e698849d0b710a631f1c4b"
     },
     {
       "id": "gemm_streamk_128x128x128",
@@ -3424,7 +3424,7 @@
         ]
       ],
       "shared_bytes": 85120,
-      "body_sha256": "52f6758f23bd7eaf2b373edbe960dd465d7ac849bc84968e6fbb93416af4e3e5",
+      "body_sha256": "1564c4e62b46ed45f571743f6076d74e1774e296229a0619530441117a10d777",
       "scheduler": "stream_k"
     },
     {
@@ -3453,7 +3453,7 @@
         ]
       ],
       "shared_bytes": 256,
-      "body_sha256": "d645c0f3d2588e99a945f4e820dd4f27815752ac972c542d129e8c73d10dd11e"
+      "body_sha256": "9672d601f169c8ac7ad6c782aaed186ddace5795749e5337298f4977036640e6"
     },
     {
       "id": "gemm_32x128x256",
@@ -3486,7 +3486,7 @@
         ]
       ],
       "shared_bytes": 67712,
-      "body_sha256": "76c2883b40ad85de0c4ac2328890c9112c83aa0ce3f1f13e7ca508a424669978"
+      "body_sha256": "8a334c4482b2ad85ea0c05d50d7ecfdb82519518238c271e10c3f801881ccd46"
     },
     {
       "id": "gemm_128x128x256_v2",
@@ -3514,7 +3514,7 @@
         ]
       ],
       "shared_bytes": 69760,
-      "body_sha256": "197ec8e206e264e6f9c6c2a6e30122e35493a20f8944fd7c2db6ec5c5e85eecf"
+      "body_sha256": "f0b841a04b836a3f063219453a8b7ec5c6b666ae9604caf44af1e3fab2802d4c"
     }
   ],
   "dispatch_profiles": [

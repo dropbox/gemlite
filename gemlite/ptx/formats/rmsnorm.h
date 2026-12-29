@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
 #pragma once
 namespace rms {
 constexpr ActivationLayout channel{"rmsnorm_fp8_channel_v1", nullptr, "fp32", 8, 1, 1, false, sizeof(float), true};

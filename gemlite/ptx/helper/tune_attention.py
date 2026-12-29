@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Offline multi-GPU manifest builder using the native C++ max autotuner (head_dim=128, 256, 512)."""
 
 import argparse
@@ -132,7 +133,7 @@ def parse_label(label: str) -> dict:
     return entry
 
 
-def worker(gpu_id, head_dim, kv_dtype, jobs, out_file):
+def worker(gpu_id, head_dim, kv_dtype, manifest_path, jobs, out_file):
     import os
     os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
     import torch
@@ -141,7 +142,7 @@ def worker(gpu_id, head_dim, kv_dtype, jobs, out_file):
 
     torch.cuda.set_device(0)
     ptx.set_autotune("max")
-    handle = open_attention_for_tuning(0, mode="max", head_dim=head_dim, kv_dtype=kv_dtype)
+    handle = open_attention_for_tuning(0, mode="max", head_dim=head_dim, kv_dtype=kv_dtype, manifest_path=manifest_path)
     page_size = 16
     scale = 1.0 / math.sqrt(head_dim)
     t0 = time.time()
@@ -191,6 +192,7 @@ def main():
     parser.add_argument("--kv-dtype", type=str, default="bf16", choices=("bf16", "fp8_e4m3"))
     parser.add_argument("--gpus", type=int, default=8)
     parser.add_argument("--manifest", type=str, default=None)
+    parser.add_argument("--replace", action="store_true", help="Replace all existing autotuned_shapes profiles instead of upserting")
     args = parser.parse_args()
 
     manifest_path = Path(
@@ -207,7 +209,7 @@ def main():
         ctx = mp.get_context("spawn")
         procs = []
         for g in range(args.gpus):
-            p = ctx.Process(target=worker, args=(g, args.head_dim, args.kv_dtype, shards[g], tmp_files[g]))
+            p = ctx.Process(target=worker, args=(g, args.head_dim, args.kv_dtype, str(manifest_path), shards[g], tmp_files[g]))
             p.start()
             procs.append(p)
         for p in procs:
@@ -217,7 +219,11 @@ def main():
         for f in tmp_files:
             merged_records.update(json.loads(Path(f).read_text()))
 
-    props = torch.cuda.get_device_properties(0)
+    gpu_props = [torch.cuda.get_device_properties(g) for g in range(args.gpus)]
+    gpu_ids = {(gp.name, gp.multi_processor_count) for gp in gpu_props}
+    if len(gpu_ids) != 1:
+        raise RuntimeError(f"Refusing to merge attention tuning across heterogeneous GPUs: {gpu_ids}")
+    props = gpu_props[0]
     drv = subprocess.check_output(
         ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"]
     ).decode().splitlines()[0].strip()
@@ -227,15 +233,28 @@ def main():
         rec = merged_records[k]
         shapes_dict[k] = parse_label(rec["file"])
 
-    doc = json.loads(manifest_path.read_text())
-    doc["autotuned_shapes"] = [{
+    new_profile = {
         "device": [props.name],
         "measured_on": props.name,
         "driver": drv,
         "sm_count": props.multi_processor_count,
         "mode": "max",
         "shapes": shapes_dict,
-    }]
+    }
+    doc = json.loads(manifest_path.read_text())
+    existing = doc.get("autotuned_shapes", [])
+    if args.replace or not isinstance(existing, list):
+        doc["autotuned_shapes"] = [new_profile]
+    else:
+        replaced = False
+        for i, entry in enumerate(existing):
+            if entry.get("measured_on") == props.name or props.name in entry.get("device", []):
+                existing[i] = new_profile
+                replaced = True
+                break
+        if not replaced:
+            existing.append(new_profile)
+        doc["autotuned_shapes"] = existing
     manifest_path.write_text(json.dumps(doc, indent=2) + "\n")
     print(f"Updated {manifest_path} with {len(shapes_dict)} C++ max-autotuned bucket winners!", flush=True)
 

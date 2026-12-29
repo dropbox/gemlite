@@ -99,7 +99,7 @@ Most users only need `GEMLITE_BACKEND=ptx` and `VLLM_GEMLITE_ENABLE=1` (plus `GE
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `GEMLITE_BACKEND` | `triton` | Set to `ptx` before loading weights to use the native PTX backend. |
+| `GEMLITE_BACKEND` | `triton` | Set to `ptx` before starting vLLM to use the native PTX backend (standalone Python uses `gemlite.set_backend("ptx")`). |
 | `VLLM_GEMLITE_ENABLE` | `0` | Set to `1` to route supported pre-quantized vLLM checkpoints through GemLite. |
 | `GEMLITE_PTXAS_PATH` | (unset) | Path to a standalone `ptxas` binary (e.g., a newer CUDA toolkit `ptxas` on an older driver). Compiled CUBINs are cached in `${XDG_CACHE_HOME:-$HOME/.cache}/gemlite/ptxas`. |
 
@@ -109,13 +109,13 @@ Most users only need `GEMLITE_BACKEND=ptx` and `VLLM_GEMLITE_ENABLE=1` (plus `GE
 | --- | --- | --- |
 | `GEMLITE_PTX_AUTOTUNE` | `fast` | On an uncached `(M, N, K)` shape: `fast` runs a quick GPU sweep, `max` runs a deeper multi-layer CUDA-graph sweep, and `none` skips timing and picks the manifest’s default/nearest bucket. |
 | `GEMLITE_GEMM_ORDERED_K` | `0` | Set to `1` before import to restrict GEMM selection to single-CTA full-K kernels (`ordered_k` profile, disabling Split-K / Stream-K) for stricter reduction-order determinism at lower small/mid-M speed. |
-| `GEMLITE_PTX_MANIFEST` | (unset) | Dev/testing override: point to a custom `manifest.json` or single `.ptx` file to override that one format without modifying the installed package. |
+| `GEMLITE_PTX_MANIFEST` | (unset) | Dev/testing override: point to a custom `manifest.json` to override that format for fused linear inference (single `.ptx` files are for the explicit prequantized `ptx.load(...)` API only). |
 | `VLLM_GEMLITE_ENABLE_LIST` | (unset) | Comma-separated subset of quantization schemes to run on GemLite (e.g., `A4W4_NVFP_DYNAMIC`); other formats in the checkpoint stay on stock vLLM. |
 | `VLLM_GEMLITE_ONTHEFLY_QUANT` | (unset) | For unquantized BF16/FP16 checkpoints: preset name (e.g., `NVFP4_DYNAMIC`, `MXFP8_DYNAMIC`) to quantize weights on the fly at load time. |
 | `VLLM_GEMLITE_SKIP_MODULES` | `lm_head,visual,vision` | Comma-separated module name components kept on stock vLLM (vision modules are always skipped). |
 | `VLLM_GEMLITE_FUSE_ACT_QUANT` | `1` | Fuse dense MLP activations (`silu_and_mul`, `gelu_tanh_and_mul`, etc.) into `down_proj`’s quantization kernel to avoid a BF16 global-memory round-trip (`0` disables). |
 | `VLLM_GEMLITE_FUSE_RMSNORM_QUANT` | `1` | Fuse decoder `RMSNorm` (+ residual add) directly into the following linear’s PTX quantization kernel (`0` disables). |
-| `VLLM_GEMLITE_ATTENTION` | `1` | Auto-select the `GEMLITE_PTX` paged BF16 attention backend (`head_dim=128`, SM120a) for both target and DFlash drafter models when `--attention-backend` is not explicitly set (`0` disables auto-selection; explicit `--attention-backend` always overrides). |
+| `VLLM_GEMLITE_ATTENTION` | `1` | Auto-select the `GEMLITE_PTX` paged attention backend (`head_dim = 128, 256, 512`, BF16 and FP8-E4M3 KV cache, SM120a) for both target and DFlash drafter models when `--attention-backend` is not explicitly set (`0` disables auto-selection; explicit `--attention-backend` always overrides). |
 | `VLLM_GEMLITE_USE_VLLM_QUANT` | `0` | Debug/fallback flag: set to `1` to use vLLM’s stock activation quantizers instead of GemLite’s native PTX quantizers (also disables RMSNorm fusion). |
 
 [Kernel cards and benchmarks](kernels/sm_120a/README.md) · [vLLM integration](../vllm/README.md)

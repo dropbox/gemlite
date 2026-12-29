@@ -59,7 +59,7 @@
       "has_nq": true,
       "threads": 256,
       "shared_bytes": 70656,
-      "body_sha256": "00bf06ecf346bc36e466fab0bf7e1094b232f5da2ddf3f5dd7444d35a9bddc71"
+      "body_sha256": "d77724f94140f2017273b2deaa85283cacbe8e92382c12ff47ded88693f3fbab"
     },
     {
       "file": "attn_prefill_m64n32_w8.ptx",
@@ -73,7 +73,7 @@
       "has_nq": true,
       "threads": 256,
       "shared_bytes": 49152,
-      "body_sha256": "42634240b4e5993811f4a200023468d75cd77ba32adcccc955ccff759ac3bab5"
+      "body_sha256": "1e37941f8c819f4afcf042ed5594ca7de7246fbbad45651f4c55123d2705263d"
     },
     {
       "file": "attn_verify_m64n64_w8.ptx",
@@ -87,7 +87,7 @@
       "has_nq": true,
       "threads": 256,
       "shared_bytes": 70656,
-      "body_sha256": "8fb00a23a4dc8652af6d95e9da341478fa8df0bac9c8c7a8c8f186100682f2c9"
+      "body_sha256": "6a12244081f351db6859918dfca6252a474ecbfbd5ada0d1da8edb49110a31f0"
     },
     {
       "file": "attn_verify_m64n32_w8.ptx",
@@ -101,7 +101,7 @@
       "has_nq": true,
       "threads": 256,
       "shared_bytes": 49152,
-      "body_sha256": "1d850ca230eb7663eea2498a5eb9b28a0b447b4bbae3773288cd2c5bfd391836"
+      "body_sha256": "4f4203b9a9d2260f3f4ca76dd64135feddde27008487598ef9e1d138e247ab22"
     },
     {
       "file": "attn_decode_gqa8_w2.ptx",
@@ -115,7 +115,7 @@
       "has_nq": false,
       "threads": 64,
       "shared_bytes": 32896,
-      "body_sha256": "614843464117adab664bf42c02cd655eac2e2ff5c188fce1274e1f1527b1424a"
+      "body_sha256": "36165e077b1859122ab0f0f7b9b724e7eeaf8bf53d81ea0e06ce91bcbfae24c1"
     },
     {
       "file": "attn_decode_gqa8_w4.ptx",
@@ -129,7 +129,7 @@
       "has_nq": false,
       "threads": 128,
       "shared_bytes": 65792,
-      "body_sha256": "dd5997b05038508d384b91ae4c1e0ffac13b9471ba6930392910149545b3d565"
+      "body_sha256": "0c47a85ca4e1e12f207613f22d4e53feea4e2a2a5b6db0f13b91026553cd87b9"
     },
     {
       "file": "attn_splitk_reduce_c1.ptx",
@@ -138,7 +138,7 @@
       "threads": 128,
       "shared_bytes": 0,
       "dim_chunks": 1,
-      "body_sha256": "7377ef1f10f351befa1b3cd76e8ffa81d0069bba9ccfbb518b288e47af80ff12"
+      "body_sha256": "ee23eb1b1a50906b36517230ece56d19e2e9233d18c4fcdd91f52d0ca62bf031"
     },
     {
       "file": "attn_splitk_reduce_c2.ptx",
@@ -147,7 +147,7 @@
       "threads": 128,
       "shared_bytes": 0,
       "dim_chunks": 2,
-      "body_sha256": "ea8534e2fb18b9b63531e4d6a9e5af87c6ed4cb75df1e74d840219727ff9a10c"
+      "body_sha256": "3430c94e346297cc2d97b50bbf127f30cc981a4cdd6ee1251568361cb1a2887b"
     },
     {
       "file": "attn_splitk_reduce_c4.ptx",
@@ -156,7 +156,7 @@
       "threads": 128,
       "shared_bytes": 0,
       "dim_chunks": 4,
-      "body_sha256": "bfd341787859d4390b59095cff20cac106892045ed65ee6c17351012bae0d259"
+      "body_sha256": "6913f77d097f79ddc2d04347c64037e037f7e200b2e907f772fbb1b91abb15b1"
     }
   ],
   "autotuned_shapes": [

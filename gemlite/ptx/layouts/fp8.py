@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Row-major FP8 weights with channel or block scales."""
 
 import torch

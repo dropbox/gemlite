@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Route pre-quantized checkpoints through gemlite by subclassing vLLM's
 QuantizationConfigs and overriding get_quant_method. Also the env-driven
 entry point (`patch_vllm`) and the vLLM plugin hook (`register`).
@@ -723,20 +724,20 @@ def _split_csv(val: str) -> list[str]:
 
 
 def _register_ptx_attention() -> None:
+    ptx_active = (
+        os.environ.get("GEMLITE_BACKEND") == "ptx"
+        and (
+            os.environ.get("VLLM_GEMLITE_ENABLE", "0") != "0"
+            or bool(os.environ.get("VLLM_GEMLITE_ONTHEFLY_QUANT"))
+        )
+        and os.environ.get("VLLM_GEMLITE_ATTENTION", "1") != "0"
+    )
     try:
         from .attention import (
             install_gemlite_ptx_attention_auto_select,
             register_gemlite_ptx_attention_backend,
         )
         register_gemlite_ptx_attention_backend()
-        ptx_active = (
-            os.environ.get("GEMLITE_BACKEND") == "ptx"
-            and (
-                os.environ.get("VLLM_GEMLITE_ENABLE", "0") != "0"
-                or bool(os.environ.get("VLLM_GEMLITE_ONTHEFLY_QUANT"))
-            )
-            and os.environ.get("VLLM_GEMLITE_ATTENTION", "1") != "0"
-        )
         if ptx_active:
             install_gemlite_ptx_attention_auto_select()
         elif (
@@ -745,7 +746,10 @@ def _register_ptx_attention() -> None:
         ):
             logger.warning("GemLite PTX attention auto-selection disabled (VLLM_GEMLITE_ATTENTION=0)")
     except Exception as e:
-        logger.debug("Skipping GEMLITE_PTX attention backend registration: %s", e)
+        if ptx_active:
+            logger.warning("Failed to register GEMLITE_PTX attention backend: %s", e)
+        else:
+            logger.debug("Skipping GEMLITE_PTX attention backend registration: %s", e)
 
 
 def patch_vllm() -> None:

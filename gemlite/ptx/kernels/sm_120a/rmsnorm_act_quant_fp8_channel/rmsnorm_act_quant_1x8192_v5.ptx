@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
 .version 9.0
 .target sm_120a
 .address_size 64

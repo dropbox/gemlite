@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """On-the-fly gemlite quantization: quantize fp16/bf16 checkpoints at load
 time. Mirrors hqq.utils.vllm.set_vllm_onthefly_hqq_quant()."""
 

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Regenerate GemLite Triton RMSNorm baselines and retain the tuned PTX schedules."""
 
 import argparse

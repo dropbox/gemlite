@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Paged BF16/FP8-KV attention (head_dim=128, 256, 512) via native PTX kernels and C++ autotuned dispatch."""
 
 import ctypes as ct
 from functools import lru_cache
 import json
 import math
+from pathlib import Path
 from struct import Struct
 import weakref
 
@@ -66,6 +68,7 @@ class _AttnHandle:
         *,
         retune: bool = False,
         mode: str | None = None,
+        manifest_path: str | Path | None = None,
     ):
         from . import _autotune
         if head_dim not in SUPPORTED_HEAD_DIMS:
@@ -75,9 +78,21 @@ class _AttnHandle:
         if not arch:
             err = lib.glptx_error()
             raise RuntimeError(f"Unsupported PTX attention device: {err.decode() if err else 'unknown'}")
-        manifest = KERNELS / arch.decode() / _manifest_subdir(head_dim, kv_dtype) / "manifest.json"
+        manifest = Path(manifest_path) if manifest_path is not None else (
+            KERNELS / arch.decode() / _manifest_subdir(head_dim, kv_dtype) / "manifest.json"
+        )
         if not manifest.is_file():
             raise RuntimeError(f"Missing PTX attention manifest: {manifest}")
+        if manifest_path is not None:
+            doc = json.loads(manifest.read_text())
+            mf_hd = doc.get("head_dim")
+            mf_kv = doc.get("kv_dtype", "bf16")
+            if doc.get("kernel_type") != "attention" or mf_hd != head_dim or mf_kv != kv_dtype:
+                raise ValueError(
+                    f"PTX attention manifest mismatch for {manifest}: "
+                    f"expected (head_dim={head_dim}, kv_dtype={kv_dtype}), "
+                    f"got (kernel_type={doc.get('kernel_type')}, head_dim={mf_hd}, kv_dtype={mf_kv})"
+                )
         eff_mode = mode if mode is not None else (_autotune or "none")
         handle = ct.c_void_p()
         with torch.cuda.device(device_index):
@@ -86,8 +101,10 @@ class _AttnHandle:
         if status:
             err = lib.glptx_error()
             raise RuntimeError(f"glptx_attn_open failed: {err.decode() if err else status}")
+        self.device_index = device_index
         self.head_dim = head_dim
         self.kv_dtype = kv_dtype
+        self.manifest = manifest
         self.handle = handle
         self.ptr = handle.value
         self._finalizer = weakref.finalize(self, lib.glptx_attn_close, handle)
@@ -129,9 +146,10 @@ def open_attention_for_tuning(
     mode: str = "max",
     head_dim: int = 128,
     kv_dtype: str = "bf16",
+    manifest_path: str | Path | None = None,
 ) -> _AttnHandle:
     """Open an isolated attention handle ignoring manifest autotuned_shapes for C++ retuning."""
-    return _AttnHandle(device_index, head_dim, kv_dtype, retune=True, mode=mode)
+    return _AttnHandle(device_index, head_dim, kv_dtype, retune=True, mode=mode, manifest_path=manifest_path)
 
 
 def attention_tuning_results(
@@ -171,8 +189,105 @@ def ptx_attention_submit(
     k_scale: float = 1.0,
     v_scale: float = 1.0,
 ) -> None:
-    """Direct zero-overhead submit into libgemlite_ptx.so (CUDA-graph safe)."""
+    """Validate metadata and submit into libgemlite_ptx.so (CUDA-graph safe).
+
+    Device-side metadata values (block_table page indices, cu_seqlens_q prefix
+    sums, and seq_lens bounds) are trusted so launches stay asynchronous.
+    """
+    if not q.is_cuda:
+        raise ValueError("PTX attention requires CUDA tensors")
     index = q.get_device()
+    if (
+        not out.is_cuda or not k_cache.is_cuda or not v_cache.is_cuda
+        or not cu_seqlens_q.is_cuda or not seq_lens.is_cuda or not block_table.is_cuda
+        or out.get_device() != index or k_cache.get_device() != index or v_cache.get_device() != index
+        or cu_seqlens_q.get_device() != index or seq_lens.get_device() != index or block_table.get_device() != index
+    ):
+        raise ValueError("All PTX attention tensors must reside on the same CUDA device")
+    if q.ndim != 3 or out.ndim != 3 or k_cache.ndim != 4 or v_cache.ndim != 4:
+        raise ValueError("Expected 3D Q/out [tokens, H_q, D] and 4D K/V [blocks, page, H_kv, D]")
+    if q.dtype != torch.bfloat16 or out.dtype != torch.bfloat16:
+        raise ValueError(f"PTX attention requires bfloat16 Q/out, got {q.dtype} / {out.dtype}")
+    if k_cache.dtype != v_cache.dtype:
+        raise ValueError(f"PTX attention K and V dtypes must match, got {k_cache.dtype} vs {v_cache.dtype}")
+    kv_dtype = _infer_kv_dtype(k_cache)
+    if out.shape != q.shape:
+        raise ValueError(f"PTX attention out shape {tuple(out.shape)} must match Q {tuple(q.shape)}")
+    if v_cache.shape != k_cache.shape:
+        raise ValueError(f"PTX attention V shape {tuple(v_cache.shape)} must match K {tuple(k_cache.shape)}")
+    total_q_tokens, h_q, head_dim = q.shape
+    kv_pool_blocks, page_size, h_kv, kv_head_dim = k_cache.shape
+    if head_dim not in SUPPORTED_HEAD_DIMS or kv_head_dim != head_dim:
+        raise ValueError(f"Unsupported PTX attention head_dim={head_dim} (kv={kv_head_dim}); supported: {SUPPORTED_HEAD_DIMS}")
+    if total_q_tokens <= 0 or h_q <= 0 or h_kv <= 0 or (h_q % h_kv) != 0:
+        raise ValueError(f"Invalid PTX attention token/head dimensions: tokens={total_q_tokens}, H_q={h_q}, H_kv={h_kv}")
+    if kv_pool_blocks <= 0 or page_size < 16 or (page_size & (page_size - 1)) != 0:
+        raise ValueError(f"Invalid PTX attention KV cache geometry: blocks={kv_pool_blocks}, page_size={page_size}")
+    if q.stride(2) != 1 or out.stride(2) != 1 or k_cache.stride(3) != 1 or v_cache.stride(3) != 1:
+        raise ValueError("PTX attention requires contiguous last (head_dim) axis for Q, out, K, V")
+    if (
+        q.stride(0) < 0 or q.stride(1) < 0 or out.stride(0) < 0 or out.stride(1) < 0
+        or k_cache.stride(0) < 0 or k_cache.stride(1) < 0 or k_cache.stride(2) < 0
+        or v_cache.stride(0) < 0 or v_cache.stride(1) < 0 or v_cache.stride(2) < 0
+    ):
+        raise ValueError("PTX attention does not support negative strides")
+    kv_eb = k_cache.element_size()
+    if (
+        (q.data_ptr() & 15) or (out.data_ptr() & 15) or (k_cache.data_ptr() & 15) or (v_cache.data_ptr() & 15)
+        or ((q.stride(0) * 2) & 15) or ((q.stride(1) * 2) & 15)
+        or ((out.stride(0) * 2) & 15) or ((out.stride(1) * 2) & 15)
+        or ((k_cache.stride(0) * kv_eb) & 15) or ((k_cache.stride(1) * kv_eb) & 15) or ((k_cache.stride(2) * kv_eb) & 15)
+        or ((v_cache.stride(0) * kv_eb) & 15) or ((v_cache.stride(1) * kv_eb) & 15) or ((v_cache.stride(2) * kv_eb) & 15)
+    ):
+        raise ValueError("PTX attention Q, out, K, V pointers and strides must be 16-byte aligned")
+    if (total_q_tokens > 1 and out.stride(0) < head_dim) or (h_q > 1 and out.stride(1) < head_dim):
+        raise ValueError("PTX attention out tensor has overlapping token/head strides")
+    if total_q_tokens > 1 and h_q > 1:
+        lo_s, hi_s = (out.stride(0), out.stride(1)) if out.stride(0) <= out.stride(1) else (out.stride(1), out.stride(0))
+        lo_d = total_q_tokens if out.stride(0) <= out.stride(1) else h_q
+        if hi_s < lo_d * lo_s:
+            raise ValueError("PTX attention out tensor has overlapping strides")
+    if cu_seqlens_q.ndim != 1 or seq_lens.ndim != 1 or block_table.ndim != 2:
+        raise ValueError("Expected 1D cu_seqlens_q/seq_lens and 2D block_table")
+    if cu_seqlens_q.dtype != torch.int32 or seq_lens.dtype != torch.int32 or block_table.dtype != torch.int32:
+        raise ValueError("PTX attention metadata (cu_seqlens_q, seq_lens, block_table) must be int32")
+    if not cu_seqlens_q.is_contiguous() or not seq_lens.is_contiguous() or block_table.stride(1) != 1 or block_table.stride(0) < 0:
+        raise ValueError("PTX attention metadata must be contiguous (row-contiguous block_table)")
+    num_seqs = seq_lens.shape[0]
+    if num_seqs <= 0 or cu_seqlens_q.shape[0] < num_seqs + 1 or block_table.shape[0] < num_seqs:
+        raise ValueError(f"PTX attention metadata size mismatch for num_seqs={num_seqs}")
+    if (partial_o is None) != (partial_lse is None):
+        raise ValueError("partial_o and partial_lse must both be provided or both be None")
+    if partial_lse is not None:
+        if not partial_o.is_cuda or not partial_lse.is_cuda or partial_o.get_device() != index or partial_lse.get_device() != index:
+            raise ValueError("PTX attention split-K scratch tensors must be on the same CUDA device")
+        if partial_o.dtype != torch.bfloat16 or partial_lse.dtype != torch.float32:
+            raise ValueError(f"Expected bfloat16 partial_o and float32 partial_lse, got {partial_o.dtype} / {partial_lse.dtype}")
+        if not partial_o.is_contiguous() or not partial_lse.is_contiguous():
+            raise ValueError("PTX attention split-K scratch tensors must be contiguous")
+        if (partial_o.data_ptr() & 15) or (partial_lse.data_ptr() & 3):
+            raise ValueError("PTX attention split-K scratch pointers must be aligned (partial_o 16B, partial_lse 4B)")
+        if partial_lse.ndim != 3 or partial_o.ndim != 4:
+            raise ValueError("Expected 3D partial_lse [tokens, H_q, splits] and 4D partial_o [tokens, H_q, splits, D]")
+        max_splits = partial_lse.shape[2]
+        if max_splits < 1 or partial_lse.shape[:2] != (total_q_tokens, h_q) or partial_o.shape != (total_q_tokens, h_q, max_splits, head_dim):
+            raise ValueError(
+                f"PTX attention split-K scratch shape mismatch: partial_o={tuple(partial_o.shape)}, "
+                f"partial_lse={tuple(partial_lse.shape)}, expected tokens={total_q_tokens}, H_q={h_q}, D={head_dim}"
+            )
+        po_ptr = partial_o.data_ptr()
+        plse_ptr = partial_lse.data_ptr()
+    else:
+        max_splits = 1
+        po_ptr = 0
+        plse_ptr = 0
+    if handle is not None:
+        if handle.device_index != index or handle.head_dim != head_dim or handle.kv_dtype != kv_dtype:
+            raise ValueError(
+                f"PTX attention handle mismatch: handle=(dev={handle.device_index}, D={handle.head_dim}, kv={handle.kv_dtype}) "
+                f"vs inputs=(dev={index}, D={head_dim}, kv={kv_dtype})"
+            )
+
     if index != _get_device():
         with torch.cuda.device(index):
             return ptx_attention_submit(
@@ -181,22 +296,11 @@ def ptx_attention_submit(
                 partial_o, partial_lse, force_kernel, force_splits, force_reduce, handle,
                 k_scale=k_scale, v_scale=v_scale,
             )
-    head_dim = q.shape[-1]
     if handle is None:
-        kv_dtype = _infer_kv_dtype(k_cache)
         _, handle_ptr, submit = _attn_launcher(index, head_dim, kv_dtype)
     else:
         handle_ptr = handle.ptr
         submit = _driver().glptx_attn_submit
-    num_seqs = seq_lens.shape[0]
-    total_q_tokens = q.shape[0]
-    h_q = q.shape[1]
-    kv_pool_blocks = k_cache.shape[0]
-    page_size = k_cache.shape[1]
-    h_kv = k_cache.shape[2]
-    max_splits = partial_lse.shape[2] if partial_lse is not None else 1
-    po_ptr = partial_o.data_ptr() if partial_o is not None else 0
-    plse_ptr = partial_lse.data_ptr() if partial_lse is not None else 0
 
     pkt = _packet.pack(
         handle_ptr,

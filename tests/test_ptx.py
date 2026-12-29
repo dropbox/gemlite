@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Numerical checks through GemLite's native CUDA driver bindings."""
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -275,11 +277,10 @@ class TestPTX(unittest.TestCase):
             if ptxas_bin is None:
                 self.skipTest("No ptxas binary available")
 
+            import subprocess, sys, tempfile
             os.environ.pop("GEMLITE_PTXAS_PATH", None)
             mplan = ptx.load(manifest, 128, 256, 512)
             plan_jit = ptx.load(kernel, 128, 256, 512)
-            os.environ["GEMLITE_PTXAS_PATH"] = ptxas_bin
-            plan_ext = ptx.load(kernel, 128, 256, 512)
 
             torch.manual_seed(0)
             x = torch.randn((128, 512), device="cuda", dtype=torch.bfloat16)
@@ -288,11 +289,252 @@ class TestPTX(unittest.TestCase):
             alpha = torch.full((1,), 1 / 256, device="cuda")
             b, sb = ptx.prepare_weights(plan_jit, w.T, sw)
             a, sa, _ = mplan.quantize(x, alpha)
-            out_jit = plan_jit(a, b, sa, sb, alpha)
-            out_ext = plan_ext(a, b, sa, sb, alpha)
-            torch.testing.assert_close(out_ext, out_jit, rtol=0, atol=0)
+            out_jit = plan_jit(a, b, sa, sb, alpha).cpu()
+
+            with tempfile.TemporaryDirectory(prefix="glptx_ptxas_test_") as td:
+                td_p = Path(td)
+                inp_path = td_p / "inputs.pt"
+                out_path = td_p / "out_ext.pt"
+                cache_dir = td_p / "xdg_cache"
+                torch.save((a.cpu(), b.cpu(), sa.cpu(), sb.cpu(), alpha.cpu()), inp_path)
+                env = os.environ.copy()
+                env["GEMLITE_PTXAS_PATH"] = ptxas_bin
+                env["XDG_CACHE_HOME"] = str(cache_dir)
+                code = (
+                    "import torch, gemlite.ptx as ptx; "
+                    f"plan = ptx.load({str(kernel)!r}, 128, 256, 512); "
+                    f"a, b, sa, sb, alpha = [t.cuda() for t in torch.load({str(inp_path)!r}, weights_only=True)]; "
+                    f"torch.save(plan(a, b, sa, sb, alpha).cpu(), {str(out_path)!r})"
+                )
+                subprocess.run([sys.executable, "-c", code], env=env, check=True)
+                cubins = list((cache_dir / "gemlite" / "ptxas").glob("*.cubin"))
+                self.assertGreaterEqual(len(cubins), 1, "External ptxas did not emit a cached CUBIN")
+                out_ext = torch.load(out_path, weights_only=True)
+                torch.testing.assert_close(out_ext, out_jit, rtol=0, atol=0)
         finally:
             if prev is None:
                 os.environ.pop("GEMLITE_PTXAS_PATH", None)
             else:
                 os.environ["GEMLITE_PTXAS_PATH"] = prev
+
+    def test_manifest_and_ptx_integrity(self):
+        import ctypes as ct, hashlib, json
+        root = Path(ptx.__file__).resolve().parent / "kernels" / "sm_120a"
+        manifests = sorted(root.glob("*/manifest.json"))
+        self.assertGreaterEqual(len(manifests), 21)
+        lib = ptx._driver()
+        total_ptx = 0
+        for mpath in manifests:
+            doc = json.loads(mpath.read_text())
+            variants = doc.get("variants", [])
+            variant_files = {v["file"] for v in variants}
+            for v in variants:
+                fpath = mpath.parent / v["file"]
+                self.assertTrue(fpath.is_file(), f"Missing PTX {fpath}")
+                src = fpath.read_text()
+                if src.startswith("// gemlite_ptx "):
+                    nl = src.find("\n")
+                    hdr = json.loads(src[len("// gemlite_ptx "):nl])
+                    body = src[nl + 1:]
+                    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+                    self.assertEqual(hdr["body_sha256"], v["body_sha256"], str(fpath))
+                    self.assertEqual(digest, v["body_sha256"], str(fpath))
+                else:
+                    digest = hashlib.sha256(src.encode("utf-8")).hexdigest()
+                    self.assertEqual(digest, v["body_sha256"], str(fpath))
+                total_ptx += 1
+            for prof in doc.get("autotuned_shapes", []):
+                for choice in prof.get("shapes", {}).values():
+                    if isinstance(choice, str):
+                        self.assertIn(choice, variant_files, f"Stale winner {choice} in {mpath}")
+                    elif isinstance(choice, dict) and "kernel" in choice:
+                        self.assertIn(choice["kernel"], variant_files, f"Stale winner {choice} in {mpath}")
+                ord_prof = prof.get("ordered_k")
+                if isinstance(ord_prof, dict):
+                    for choice in ord_prof.get("shapes", {}).values():
+                        if isinstance(choice, str):
+                            self.assertIn(choice, variant_files, f"Stale ordered_k winner {choice} in {mpath}")
+            h = ct.c_void_p()
+            if doc.get("kernel_type") == "attention":
+                self.assertEqual(lib.glptx_attn_open(str(mpath).encode(), ct.byref(h)), 0, lib.glptx_error())
+                lib.glptx_attn_close(h)
+            else:
+                self.assertEqual(lib.glptx_open_tuned(str(mpath).encode(), None, b"none", ct.byref(h)), 0, lib.glptx_error())
+                lib.glptx_close(h)
+        self.assertGreaterEqual(total_ptx, 257)
+
+    def test_security_limits_and_path_traversal(self):
+        import ctypes as ct, tempfile
+        lib = ptx._driver()
+        with tempfile.TemporaryDirectory(prefix="glptx_sec_") as td:
+            td_p = Path(td)
+            h = ct.c_void_p()
+
+            big_json = td_p / "big.json"
+            big_json.write_bytes(b"{" + b" " * ((4 << 20) + 16) + b"}")
+            self.assertNotEqual(lib.glptx_open(str(big_json).encode(), ct.byref(h)), 0)
+            self.assertIn("exceeds maximum supported size", lib.glptx_error().decode())
+
+            big_ptx = td_p / "big.ptx"
+            big_ptx.write_bytes(b"// gemlite_ptx {}\n" + b" " * ((2 << 20) + 16))
+            self.assertNotEqual(lib.glptx_open(str(big_ptx).encode(), ct.byref(h)), 0)
+            self.assertIn("exceeds maximum supported size", lib.glptx_error().decode())
+
+            deep_json = td_p / "deep.json"
+            deep_json.write_text("[" * 80 + "]" * 80)
+            self.assertNotEqual(lib.glptx_open(str(deep_json).encode(), ct.byref(h)), 0)
+            self.assertIn("maximum depth", lib.glptx_error().decode())
+
+            bad_attn = td_p / "bad_attn.json"
+            bad_attn.write_text(
+                '{"schema":1,"kernel_type":"attention","head_dim":128,"kv_dtype":"bf16",'
+                '"variants":[{"file":"../escape.ptx","entry":"k","role":"prefill","body_sha256":"00"}]}'
+            )
+            self.assertNotEqual(lib.glptx_attn_open(str(bad_attn).encode(), ct.byref(h)), 0)
+
+    def test_rmsnorm_quantize_all_formats_and_residual(self):
+        from gemlite.ptx.rmsnorm import rmsnorm_quantize
+        torch.manual_seed(0)
+        m, k = 33, 4096
+        x0 = torch.randn((m, k), device="cuda", dtype=torch.bfloat16) * 0.5
+        res0 = torch.randn((m, k), device="cuda", dtype=torch.bfloat16) * 0.5
+        w = torch.randn((k,), device="cuda", dtype=torch.bfloat16) * 0.25
+
+        for unit_offset in (False, True):
+            h_ref = x0.float() + res0.float()
+            inv_rms = torch.rsqrt(h_ref.pow(2).mean(dim=-1, keepdim=True) + 1e-6)
+            w_eff = (1.0 + w.float()) if unit_offset else w.float()
+            norm_ref = (h_ref * inv_rms * w_eff).to(torch.bfloat16)
+            for fmt in ("nvfp4", "mxfp4", "mxfp8", "fp8_channel", "fp8_block"):
+                with self.subTest(fmt=fmt, unit_offset=unit_offset):
+                    x = x0.clone()
+                    res = res0.clone()
+                    in_scale = torch.tensor([1.0], device="cuda", dtype=torch.float32) if fmt == "nvfp4" else None
+                    out = rmsnorm_quantize(
+                        x, w, 1e-6, format=fmt, input_scale=in_scale,
+                        residual=res, unit_offset=unit_offset, inplace=True,
+                    )
+                    self.assertTrue(torch.isfinite(out[0].float()).all().item())
+                    torch.testing.assert_close(res, (x0 + res0), rtol=1e-2, atol=2e-2)
+                    bundle = {
+                        "nvfp4": "a4w4_dense_nvfp4",
+                        "mxfp4": "a4w4_dense_mxfp4",
+                        "mxfp8": "a8w8_dense_mxfp8",
+                        "fp8_channel": "a8w8_dense_channel_fp8",
+                        "fp8_block": "a8w8_dense_block_fp8",
+                    }[fmt]
+                    plan = ptx.load(ptx.manifest_path(bundle), m, 256, k)
+                    ref_q = plan.quantize(norm_ref, in_scale) if fmt == "nvfp4" else plan.quantize(norm_ref)
+                    if fmt in ("fp8_channel", "fp8_block"):
+                        cos = torch.nn.functional.cosine_similarity(
+                            out[0].float().flatten(), ref_q[0].float().flatten(), dim=0
+                        ).item()
+                        self.assertGreater(cos, 0.995, f"{fmt} unit_offset={unit_offset}: cos={cos}")
+
+    def test_dense_cuda_graph_replay_and_odd_m_tails(self):
+        torch.manual_seed(0)
+        n, k = 1024, 1024
+        for bundle in (
+            "a4w4_dense_nvfp4",
+            "a4w4_dense_mxfp4",
+            "a8w8_dense_mxfp8",
+            "a8w8_dense_channel_fp8",
+            "a8w8_dense_block_fp8",
+        ):
+            manifest = ptx.manifest_path(bundle)
+            is_fp4 = bundle.startswith("a4w4")
+            is_nv = bundle.endswith("nvfp4")
+            is_mx = "mxfp" in bundle
+            alpha = torch.tensor([1.0], device="cuda", dtype=torch.float32) if is_nv else None
+            for m in (1, 7, 13, 127, 129):
+                with self.subTest(bundle=bundle, m=m):
+                    plan = ptx.load(manifest, m, n, k)
+                    if is_fp4:
+                        w = torch.randint(0, 256, (n, k // 2), device="cuda", dtype=torch.uint8)
+                        if is_nv:
+                            sw = torch.randint(38, 75, (k // 16, n), device="cuda", dtype=torch.uint8).T.view(torch.float8_e4m3fn)
+                            b, bs = ptx.prepare_weights(plan, w.T, sw)
+                        else:
+                            sw = torch.randint(122, 130, (n, k // 32), device="cuda", dtype=torch.uint8)
+                            b, bs = ptx.prepare_weights(plan, w, sw)
+                    else:
+                        w = torch.randn((n, k), device="cuda", dtype=torch.bfloat16).to(torch.float8_e4m3fn)
+                        if is_mx:
+                            sw = torch.randint(122, 130, (n, k // 32), device="cuda", dtype=torch.uint8)
+                        else:
+                            sw = torch.rand(plan.packer.rule.weight_scale_shape(n, k), device="cuda", dtype=torch.float32).add_(0.1)
+                        b, bs = ptx.prepare_weights(plan, w, sw)
+                    x1 = torch.randn((m, k), device="cuda", dtype=torch.bfloat16) * 0.5
+                    x2 = torch.randn((m, k), device="cuda", dtype=torch.bfloat16) * 0.5
+                    q1 = plan.quantize(x1, alpha) if is_nv else plan.quantize(x1)
+                    q2 = plan.quantize(x2, alpha) if is_nv else plan.quantize(x2)
+                    a_buf, sa_buf = q1[0].clone(), q1[1].clone()
+                    y_graph = torch.empty((m, n), device="cuda", dtype=torch.bfloat16)
+                    plan(a_buf, b, sa_buf, bs, alpha, out=y_graph)
+                    bound = ptx.BoundGemm(plan, (a_buf, b, sa_buf, bs, alpha, y_graph))
+
+                    stream = torch.cuda.Stream()
+                    torch.cuda.synchronize()
+                    with torch.cuda.stream(stream):
+                        bound()
+                    stream.synchronize()
+                    g = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(g, stream=stream):
+                        bound()
+                    a_buf.copy_(q2[0])
+                    sa_buf.copy_(q2[1])
+                    y_graph.zero_()
+                    torch.cuda.synchronize()
+                    with torch.cuda.stream(stream):
+                        g.replay()
+                    stream.synchronize()
+                    y_eager = plan(q2[0], b, q2[1], bs, alpha)
+                    self.assertTrue(torch.isfinite(y_graph).all().item())
+                    torch.testing.assert_close(y_graph, y_eager, rtol=0, atol=0)
+
+    def test_ordered_k_and_gelu_tanh_and_mul(self):
+        torch.manual_seed(0)
+        m, n, k = 64, 1024, 1024
+        for bundle in ("a4w4_dense_nvfp4", "a8w8_dense_mxfp8", "a8w8_dense_channel_fp8", "a8w8_dense_block_fp8"):
+            with self.subTest(ordered_bundle=bundle):
+                manifest = ptx.manifest_path(bundle)
+                p_ord = ptx.load(manifest, m, n, k, ordered=True)
+                p_def = ptx.load(manifest, m, n, k, ordered=False)
+                is_nv = bundle.endswith("nvfp4")
+                alpha = torch.tensor([1.0], device="cuda", dtype=torch.float32) if is_nv else None
+                if is_nv:
+                    w = torch.randint(0, 256, (n, k // 2), device="cuda", dtype=torch.uint8)
+                    sw = torch.randint(38, 75, (k // 16, n), device="cuda", dtype=torch.uint8).T.view(torch.float8_e4m3fn)
+                    b, bs = ptx.prepare_weights(p_ord, w.T, sw)
+                else:
+                    w = torch.randn((n, k), device="cuda", dtype=torch.bfloat16).to(torch.float8_e4m3fn)
+                    sw = (
+                        torch.randint(122, 130, (n, k // 32), device="cuda", dtype=torch.uint8)
+                        if "mxfp" in bundle
+                        else torch.rand(p_ord.packer.rule.weight_scale_shape(n, k), device="cuda", dtype=torch.float32).add_(0.1)
+                    )
+                    b, bs = ptx.prepare_weights(p_ord, w, sw)
+                x = torch.randn((m, k), device="cuda", dtype=torch.bfloat16) * 0.5
+                q = p_ord.quantize(x, alpha) if is_nv else p_ord.quantize(x)
+                y1 = p_ord(q[0], b, q[1], bs, alpha)
+                y2 = p_ord(q[0], b, q[1], bs, alpha)
+                yd = p_def(q[0], b, q[1], bs, alpha)
+                torch.testing.assert_close(y1, y2, rtol=0, atol=0)
+                cos = torch.nn.functional.cosine_similarity(y1.float().flatten(), yd.float().flatten(), dim=0).item()
+                self.assertGreater(cos, 0.999)
+
+        x_gate_up = torch.randn((64, 8192), device="cuda", dtype=torch.bfloat16) * 0.5
+        g, u = x_gate_up.chunk(2, dim=-1)
+        ref_act = (torch.nn.functional.gelu(g.float(), approximate="tanh") * u.float()).to(torch.bfloat16)
+        for bundle in ("a8w8_dense_block_fp8", "a4w4_dense_nvfp4"):
+            with self.subTest(gelu_bundle=bundle):
+                plan = ptx.load(ptx.manifest_path(bundle), 64, 1024, 4096)
+                alpha = torch.tensor([1.0], device="cuda", dtype=torch.float32) if "nvfp4" in bundle else None
+                q_fused = plan.quantize(x_gate_up, alpha, pre_activation="gelu_tanh_and_mul") if alpha is not None else plan.quantize(x_gate_up, pre_activation="gelu_tanh_and_mul")
+                q_ref = plan.quantize(ref_act, alpha) if alpha is not None else plan.quantize(ref_act)
+                if "fp8" in bundle:
+                    cos = torch.nn.functional.cosine_similarity(q_fused[0].float().flatten(), q_ref[0].float().flatten(), dim=0).item()
+                    self.assertGreater(cos, 0.999)
+                else:
+                    match_rate = (q_fused[0] == q_ref[0]).float().mean().item()
+                    self.assertGreater(match_rate, 0.95)

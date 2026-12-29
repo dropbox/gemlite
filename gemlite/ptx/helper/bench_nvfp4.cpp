@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
 // Native throughput and host submission timings for prepacked NVFP4 GEMM.
 #include "gemlite_ptx.h"
 
@@ -142,12 +143,17 @@ void run(const char* path, int m, int n, int k) {
         throw std::runtime_error("Unexpected CUDA graph size");
     std::vector<CUgraphNode> captured(nodes);
     cuda(cuGraphGetNodes(graph, captured.data(), &nodes));
+    size_t kernel_nodes = 0;
     for (auto node : captured) {
         CUgraphNodeType type;
         cuda(cuGraphNodeGetType(node, &type));
-        if (type != CU_GRAPH_NODE_TYPE_KERNEL)
-            throw std::runtime_error("Unexpected non-kernel graph node");
+        if (type == CU_GRAPH_NODE_TYPE_KERNEL)
+            ++kernel_nodes;
+        else if (type != CU_GRAPH_NODE_TYPE_MEMSET)
+            throw std::runtime_error("Unexpected CUDA graph node type");
     }
+    if (kernel_nodes < layers)
+        throw std::runtime_error("Expected at least one kernel node per layer");
     cuda(cuGraphInstantiate(&exec, graph, 0));
     // Time the actual workload, excluding graph upload and lazy initialization.
     std::array<CUevent, rounds + 1> events;

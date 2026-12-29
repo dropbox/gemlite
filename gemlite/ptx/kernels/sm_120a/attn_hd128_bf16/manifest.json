@@ -54,7 +54,7 @@
       "shared_bytes": 49152,
       "block_m": 128,
       "block_n": 32,
-      "body_sha256": "2a512a0819a2f5490ddfc93d6599dfcf61f55ccdbd80e0bc372d838b1f001036"
+      "body_sha256": "2a6e9a52ba277c6698009229cccf08ed2ce5ab4ad9720a0677d2cbe98a8f1b7a"
     },
     {
       "file": "attn_prefill_m64n64_w4.ptx",
@@ -64,7 +64,7 @@
       "shared_bytes": 32768,
       "block_m": 64,
       "block_n": 64,
-      "body_sha256": "e962dd7011b1e61087190d0ba30158cb26ee8ec083482778f058aea4422cca97"
+      "body_sha256": "905f26f2f57c059850af8354d84d2e9f0d839bedffe0610ba883495090a9be05"
     },
     {
       "file": "attn_verify_m128n32_w4.ptx",
@@ -74,7 +74,7 @@
       "shared_bytes": 49152,
       "block_m": 128,
       "block_n": 32,
-      "body_sha256": "458715f77de89b3e3d363d80f7584c6329cb397c43ab8497284c991e5fdcee0c"
+      "body_sha256": "3ae411d5d323a5ce233d2fa673304361624c5963a88a3e7e2129713a2627effd"
     },
     {
       "file": "attn_decode_m16_w4.ptx",
@@ -84,7 +84,7 @@
       "shared_bytes": 32768,
       "block_m": 16,
       "block_n": 16,
-      "body_sha256": "4cd8f1f1f0da1ab4d8091b74b3040aaccef122d8f5a61c38591b2ae9c3d44c8b"
+      "body_sha256": "5ae9134506578dee279388326959a71463f6c15500a82f3d5cf84dab0118fdf8"
     },
     {
       "file": "attn_decode_gqa8_w4.ptx",
@@ -94,7 +94,7 @@
       "shared_bytes": 32768,
       "block_m": 8,
       "block_n": 16,
-      "body_sha256": "4fa72829d75b0c7ff52dc9cc6812db27f1f5e7df04adb29d57cf3d53e9df5d2c"
+      "body_sha256": "3cedd39c68b9538270e88715b49f00ddc1967ba7af5cec3180d35782acf0b174"
     },
     {
       "file": "attn_splitk_reduce_c1.ptx",
@@ -102,7 +102,7 @@
       "role": "reduce_c1",
       "threads": 128,
       "shared_bytes": 0,
-      "body_sha256": "98fae159d0ef667af0ab27552be38032a3af3c98c3999b90fc321e42b9942444"
+      "body_sha256": "aa7886d4458c3e1abf86955b33649b64d369bd399592f86403014e26ccd9576e"
     },
     {
       "file": "attn_splitk_reduce_c2.ptx",
@@ -110,7 +110,7 @@
       "role": "reduce_c2",
       "threads": 128,
       "shared_bytes": 0,
-      "body_sha256": "9e4ddc395d34699f928cf8787293d08bb46cfc91012217a90161572df47d3d71"
+      "body_sha256": "d7fbe16d4167812a9cef2337c1e161e261583a22741b96dcdc8020d5fabf7dad"
     }
   ],
   "autotuned_shapes": [

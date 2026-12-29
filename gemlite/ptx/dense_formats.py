@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Logical dense formats and their frontend operation keys."""
 
 from dataclasses import dataclass

@@ -59,7 +59,7 @@
       "has_nq": true,
       "threads": 256,
       "shared_bytes": 32768,
-      "body_sha256": "909967fd8d120e622f10354e7439f1883e0c237a5eaab702e7d7857f1d0195a8"
+      "body_sha256": "0e80d368808c310962feb4bd259d69769f718ec066caef7d5edb7ee79da1e585"
     },
     {
       "file": "attn_prefill_m64n64_w4.ptx",
@@ -73,7 +73,7 @@
       "has_nq": true,
       "threads": 128,
       "shared_bytes": 32768,
-      "body_sha256": "d52dd9825588bd229dd9ee6aecdaf6a5d0c178b72137c3e7876b683cfae61df8"
+      "body_sha256": "a2f873df9781dfbed993e44cac39cdb2fe02c7e77dcf537fe3012a7486cffaab"
     },
     {
       "file": "attn_verify_m64n64_w4.ptx",
@@ -87,7 +87,7 @@
       "has_nq": true,
       "threads": 128,
       "shared_bytes": 32768,
-      "body_sha256": "21429306541ac8a92a201b70f7bc94e03cd52b180335fd3cb37b9d148b52c30a"
+      "body_sha256": "4f96009ce40c96fecdf1bfc69e2f2f603d84815f1e27a4531069c4df646d21c8"
     },
     {
       "file": "attn_verify_m32n64_w2.ptx",
@@ -101,7 +101,7 @@
       "has_nq": true,
       "threads": 64,
       "shared_bytes": 32768,
-      "body_sha256": "ae88153c5e8782978d36c7df15cac9ba10390189ed9237c75b7f1895c7363c90"
+      "body_sha256": "fed18f71dcd98c12360a04ccd99d788932437d5dec6aff68ed048427402fe9e7"
     },
     {
       "file": "attn_decode_m16_w1.ptx",
@@ -115,7 +115,7 @@
       "has_nq": false,
       "threads": 32,
       "shared_bytes": 8192,
-      "body_sha256": "0852270f9367b406bafec533723dc3ba6b428a9762f98d6713d4372f22349c2b"
+      "body_sha256": "b44c4ae903878b9e59107d6cc19d03f6c0b893bedc66bd2061e32b7ae2819cae"
     },
     {
       "file": "attn_decode_m16_w2.ptx",
@@ -129,7 +129,7 @@
       "has_nq": false,
       "threads": 64,
       "shared_bytes": 16640,
-      "body_sha256": "390f38acf7d7d5b63ccd08fd0ec224c862767bc556611da1c5adb9f4289799f7"
+      "body_sha256": "f9e60f371386c605befa4d2751c59146cfae3dce516bd8f4ac6d7ddc0dc3a050"
     },
     {
       "file": "attn_decode_m16_w4.ptx",
@@ -143,7 +143,7 @@
       "has_nq": false,
       "threads": 128,
       "shared_bytes": 32768,
-      "body_sha256": "54bc7cc87515b47f367eff9d2d0d3e5165f2eafbf9c9e7ea50fb69c4e9081bfe"
+      "body_sha256": "4f67087e356f9c2f449391720e659c79702208b6b4b0e1106f644e3e5cf166ca"
     },
     {
       "file": "attn_decode_gqa8_w1.ptx",
@@ -157,7 +157,7 @@
       "has_nq": false,
       "threads": 32,
       "shared_bytes": 8192,
-      "body_sha256": "6956a01aa67bca404735a1eac998af148b5d2129232f388e62ab875fcc6b2db9"
+      "body_sha256": "b352dbdf148d4800bb0ad8bcc73725b118226600af82af803b5dcccb5d2b2d59"
     },
     {
       "file": "attn_decode_gqa8_w2.ptx",
@@ -171,7 +171,7 @@
       "has_nq": false,
       "threads": 64,
       "shared_bytes": 16384,
-      "body_sha256": "1b0548f42861c5992371cb5a450b6f57a179205a7277a4ad50056200b52cc6ee"
+      "body_sha256": "32950ce6c7b64c804e69171b8f93956a3cf18c672f6b051f6c07be8a24b2dd9f"
     },
     {
       "file": "attn_decode_gqa8_w4.ptx",
@@ -185,7 +185,7 @@
       "has_nq": false,
       "threads": 128,
       "shared_bytes": 32768,
-      "body_sha256": "0274f1af793c0eafe4e3dc94e5f85917365f03cd5aacbe6407f67a32c98594bb"
+      "body_sha256": "d772e98bee5b06dee8a678e5b8c26fef880482246d7b0b09c36c13bcd14bd3eb"
     },
     {
       "file": "attn_splitk_reduce_c1.ptx",
@@ -193,7 +193,7 @@
       "role": "reduce_c1",
       "threads": 128,
       "shared_bytes": 0,
-      "body_sha256": "98fae159d0ef667af0ab27552be38032a3af3c98c3999b90fc321e42b9942444"
+      "body_sha256": "aa7886d4458c3e1abf86955b33649b64d369bd399592f86403014e26ccd9576e"
     },
     {
       "file": "attn_splitk_reduce_c2.ptx",
@@ -201,7 +201,7 @@
       "role": "reduce_c2",
       "threads": 128,
       "shared_bytes": 0,
-      "body_sha256": "9e4ddc395d34699f928cf8787293d08bb46cfc91012217a90161572df47d3d71"
+      "body_sha256": "d7fbe16d4167812a9cef2337c1e161e261583a22741b96dcdc8020d5fabf7dad"
     }
   ],
   "autotuned_shapes": [

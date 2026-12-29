@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Fuse supported decoder operations into their GemLite input quantizers at load time."""
 
 from collections import Counter

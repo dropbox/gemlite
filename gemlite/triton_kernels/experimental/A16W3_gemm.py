@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 import torch, math
 import triton
 import triton.language as tl

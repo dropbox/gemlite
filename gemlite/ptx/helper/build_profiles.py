@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Prepare tuning groups and refresh dense coverage from offline measurements."""
 import argparse
 import csv

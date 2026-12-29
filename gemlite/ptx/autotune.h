@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
 #pragma once
 
 #include "gemlite_ptx.h"
@@ -351,7 +352,7 @@ struct Tuner {
         std::vector<Temporary> storage(max_mode ? max_layers - 1 : 1);
         const size_t cache_bytes = max_mode || in.streaming(options->l2_bytes) ? 0 : options->l2_bytes;
         size_t used = 0;
-        if (max_mode) {
+        if (max_mode && layout.bytes > 0) {
             // The caller owns layer zero. Grow one layer at a time until
             // the allocator runs out of room, with no L2 allocation or flush.
             for (auto& block : storage) {
@@ -389,7 +390,7 @@ struct Tuner {
             for (unsigned r = 1; r < warmup; ++r) check(cuGraphLaunch(pilot.exec, stream));
         }
         const float estimate = time_once(pilot);
-        const size_t capacity = 1 + std::min(cache_bytes, in.max_copy_bytes) / layout.bytes;
+        const size_t capacity = layout.bytes ? (1 + std::min(cache_bytes, in.max_copy_bytes) / layout.bytes) : 1;
         auto extend = [&](size_t target) {
             while (inputs.size() < std::min(target, capacity)) {
                 Layer next{false, stream, storage[0].ptr + used};

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 import os
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path

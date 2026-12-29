@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 #OMP_NUM_THREADS=1 TRITON_PRINT_AUTOTUNING=1 CUDA_VISIBLE_DEVICES=0 ipython3 benchmark_triton.py
 # Tests A16W4 quantization. You should expect speed-up up to batch-sizes 64-128 for this compute-bound test
 #################################################################################################################################

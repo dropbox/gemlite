@@ -23,42 +23,42 @@
       "max_k": 4096,
       "threads": 128,
       "shared_bytes": 2048,
-      "body_sha256": "dec5a2d76205fd69f865eae6145e79988b781499166b8a04914f2cd318acf903"
+      "body_sha256": "47aace4069a3efafc7b2881992ca2fecb49550727b6c60e45c81825ce1a2d8b6"
     },
     {
       "file": "rmsnorm_act_quant_1x8192_v1.ptx",
       "max_k": 8192,
       "threads": 256,
       "shared_bytes": 4096,
-      "body_sha256": "c732ef13363a49a0ac2a9bf114628aca533df8fbac1bcd7769419344141efb07"
+      "body_sha256": "9117cbba595b5bf7f9b0f4a6a13ed1df9e023831bf73225d74c58cd8d115cff3"
     },
     {
       "file": "rmsnorm_act_quant_1x8192_v2.ptx",
       "max_k": 8192,
       "threads": 512,
       "shared_bytes": 4096,
-      "body_sha256": "47f5df16b6f48b909ec488966ad7bfe36d84c855430c44a3d9aea57d0ffdf9cc"
+      "body_sha256": "d45c3f241dba346e2457df419c60d84902f2e67fc200670a6070aee12d4bef08"
     },
     {
       "file": "rmsnorm_act_quant_1x16384.ptx",
       "max_k": 16384,
       "threads": 512,
       "shared_bytes": 8192,
-      "body_sha256": "83c41fd2e43a3667c62d7225f183f0bbdea4a1692398c1ca89db80d07550524d"
+      "body_sha256": "67632f6f1805bdb567365358730c7011f0ace4da78976c1b7471d0f8071d2af6"
     },
     {
       "file": "rmsnorm_act_quant_1x32768.ptx",
       "max_k": 32768,
       "threads": 1024,
       "shared_bytes": 16384,
-      "body_sha256": "2bcd90d480aef451a0e189ddd7004ff891a3a3ca12a7abdb63bd0bce4e5a1db1"
+      "body_sha256": "8631143fe3ecac9a197834e7da036885e826780737486c6f6697da21bfc1d158"
     },
     {
       "file": "rmsnorm_act_quant_1x8192_v3.ptx",
       "max_k": 8192,
       "threads": 1024,
       "shared_bytes": 128,
-      "body_sha256": "b8a51d0d8fb9f56f04bbb91ac8129d5a8a8032b1d42713892f8de323e0f4593a",
+      "body_sha256": "c054841de8919500020a446cc094a924aeed0bfed74381db5fed02ee0ff40e3f",
       "hand_tuned": true
     },
     {
@@ -68,7 +68,7 @@
       "ctas_per_row": 8,
       "shared_bytes": 128,
       "max_m": 32,
-      "body_sha256": "6632b3b16b1dae557b4a8ef0d8fbd9fb824f268090438e6df80311bb7c1bf872",
+      "body_sha256": "5ce6a6a1efef6d55fc362038b45ec39ac10567da7f46e6a9c3f827d18cb5eb05",
       "hand_tuned": true,
       "min_m": 2
     },
@@ -78,7 +78,7 @@
       "shared_bytes": 2176,
       "max_k": 8192,
       "max_m": 1,
-      "body_sha256": "2bcabb5ba70479fea098827d9d3412ad4056ccd2f2a27d7ebdd2ace41db772df",
+      "body_sha256": "84a0f72d844aa2e3b640e1dd01931d7389d05cd81d334f7dc6bc1c36456f9e97",
       "min_k": 2048,
       "hand_tuned": true
     }

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Offline NVFP4 exporter. Keep Triton's exact winner separate from driver PTX."""
 
 import argparse

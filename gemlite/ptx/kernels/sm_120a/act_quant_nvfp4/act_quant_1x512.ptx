@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
 // Lowered from GemLite scale_activations_nvfp4_triton_kernel by export_activation.py.
 .version 9.0
 .target sm_120a

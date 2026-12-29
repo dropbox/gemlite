@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
 #include "gemlite_ptx.h"
 
 #include <algorithm>

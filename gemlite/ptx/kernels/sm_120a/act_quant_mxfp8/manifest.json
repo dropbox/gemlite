@@ -612,7 +612,7 @@
         32,
         64
       ],
-      "body_sha256": "46e0e629c3c01df53cb9845919485941e8fba9763518feb760e6f5f5b97247dd"
+      "body_sha256": "887434827b1b19320b6cbed5a8f0dc559cc3dd4f2d2c98cc637cb8347e9134fc"
     },
     {
       "file": "act_quant_8x256.ptx",
@@ -622,7 +622,7 @@
         256
       ],
       "reverse_grid": false,
-      "body_sha256": "caf45130518fe7aedadb29464f6547574ae3b165f51e052fe403dcb0a23c9033"
+      "body_sha256": "d146ff31eeb24900f89a14247623267a8d8d9b44ff3ebecd02c1494af54aba81"
     },
     {
       "file": "act_quant_16x128.ptx",
@@ -632,7 +632,7 @@
         128
       ],
       "reverse_grid": true,
-      "body_sha256": "a7a0732abfe9d99e7cb0375060a037130314fcd1ee2669eb07ce063699408ebb"
+      "body_sha256": "e913e83c70fda7d48982ba7c1e8bad8f21d8a8d01536819828d0c9120b26b082"
     },
     {
       "file": "act_quant_1x512.ptx",
@@ -642,7 +642,7 @@
         512
       ],
       "decode_rows": 16,
-      "body_sha256": "db7cc5312e76937828f3cf788f856fd9fc75a00a70addbb3c9cbf43bf4a2da2b",
+      "body_sha256": "eff4319927a88a1b01ec0807feda7451f550fd9c5b48fce3f192ee3cb043ef8e",
       "decode_silu_mul": true,
       "decode_gelu_mul": true
     }

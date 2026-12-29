@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 # Usage: python3 test_serialization.py [--autotune]
 import sys
 _autotune = '--autotune' in sys.argv

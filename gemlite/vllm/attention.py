@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """GemLite PTX Attention Backend for vLLM (sm_120a, head_dim=128/256/512, BF16 & FP8-E4M3 KV).
 
 Supports target models (prefill, decode, speculative verify, full causal and
@@ -35,6 +36,8 @@ logger = init_logger(__name__)
 
 # Shared per-device persistent Split-K scratch pool (~130 MiB total across all
 # attention groups on a GPU: 128 MiB BF16 partial_o + 2 MiB FP32 partial_lse).
+# Contract: vLLM V1 executes attention layers and graph replays serially per GPU
+# worker stream; overlapping concurrent streams on one GPU are not supported.
 _SCRATCH_PO_ELEMS = 64 * 1024 * 1024  # 128 MiB in BF16 (512K head-split rows of 128)
 _MAX_SPLITS = 94
 _DEVICE_SCRATCH: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
@@ -189,7 +192,7 @@ class GemlitePtxAttentionBackend(AttentionBackend):
 
     @classmethod
     def supports_batch_invariance(cls) -> bool:
-        return True
+        return False
 
     @classmethod
     def supports_attn_type(cls, attn_type: str) -> bool:
@@ -317,17 +320,15 @@ class GemlitePtxAttentionImpl(AttentionImpl):
 
 
 def register_gemlite_ptx_attention_backend():
-    """Register GEMLITE_PTX (and CUSTOM) in vLLM's AttentionBackendEnum, spawn-pickle safe."""
+    """Register the uniquely named GEMLITE_PTX backend in vLLM's registry (spawn-pickle safe)."""
     from vllm.v1.attention.backends.registry import AttentionBackendEnum, register_backend
 
     cls_path = "gemlite.vllm.attention.GemlitePtxAttentionBackend"
-    register_backend(AttentionBackendEnum.CUSTOM, cls_path)
     if "GEMLITE_PTX" not in AttentionBackendEnum._member_map_:
         register_backend("GEMLITE_PTX", cls_path)
     else:
         register_backend(AttentionBackendEnum.GEMLITE_PTX, cls_path)
     member = AttentionBackendEnum.GEMLITE_PTX
-    # Ensure multiprocessing.spawn unpickles GEMLITE_PTX even before general_plugins load.
     member.__reduce_ex__ = lambda proto: (register_gemlite_ptx_attention_backend, ())
     return member
 

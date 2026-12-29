@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Linear and 64-channel tiled NVFP4 storage."""
 
 import torch

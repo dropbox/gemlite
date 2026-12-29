@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
 #pragma once
 
 namespace glptx_detail {
@@ -634,10 +635,37 @@ struct glptx_attn {
             if (cands[i] == heur) pilot = i;
         }
 
+        auto checked_span_3d = [](int d0, uint64_t s0, int d1, uint64_t s1, size_t d2, size_t eb, size_t& out) -> bool {
+            if (d0 <= 0 || d1 <= 0 || d2 == 0) return false;
+            const uint64_t e0 = uint64_t(d0 - 1) * uint64_t(s0);
+            const uint64_t e1 = uint64_t(d1 - 1) * uint64_t(s1);
+            const uint64_t elems = e0 + e1 + uint64_t(d2);
+            if (elems < e0 || elems < e1 || elems > (std::numeric_limits<size_t>::max() / eb)) return false;
+            out = size_t(elems) * eb;
+            return true;
+        };
+        auto checked_span_4d = [](int d0, uint64_t s0, int d1, uint64_t s1, int d2, uint64_t s2, size_t d3, size_t eb, size_t& out) -> bool {
+            if (d0 <= 0 || d1 <= 0 || d2 <= 0 || d3 == 0) return false;
+            const uint64_t e0 = uint64_t(d0 - 1) * uint64_t(s0);
+            const uint64_t e1 = uint64_t(d1 - 1) * uint64_t(s1);
+            const uint64_t e2 = uint64_t(d2 - 1) * uint64_t(s2);
+            const uint64_t elems = e0 + e1 + e2 + uint64_t(d3);
+            if (elems < e0 || elems < e1 || elems < e2 || elems > (std::numeric_limits<size_t>::max() / eb)) return false;
+            out = size_t(elems) * eb;
+            return true;
+        };
+        auto ranges_overlap = [](CUdeviceptr a0, size_t alen, CUdeviceptr b0, size_t blen) -> bool {
+            if (!a0 || !b0 || alen == 0 || blen == 0) return false;
+            const uint64_t a1 = uint64_t(a0) + uint64_t(alen);
+            const uint64_t b1 = uint64_t(b0) + uint64_t(blen);
+            return uint64_t(a0) < b1 && uint64_t(b0) < a1;
+        };
+
         const size_t hd = size_t(head_dim);
         const size_t kv_eb = size_t(kv_elem_bytes);
-        const size_t q_bytes = size_t(a.total_q_tokens) * size_t(a.sq_tok) * sizeof(uint16_t);
-        const size_t out_bytes = size_t(a.total_q_tokens) * size_t(a.so_tok) * sizeof(uint16_t);
+        size_t q_bytes = 0, out_bytes = 0;
+        const bool can_clone_q = checked_span_3d(a.total_q_tokens, a.sq_tok, a.h_q, a.sq_head, hd, sizeof(uint16_t), q_bytes);
+        const bool can_clone_out = checked_span_3d(a.total_q_tokens, a.so_tok, a.h_q, a.so_head, hd, sizeof(uint16_t), out_bytes);
         const size_t active_kv_bytes = size_t(a.num_seqs) * size_t(eff_kv) * size_t(a.h_kv) * hd * 2u * kv_eb;
         const size_t po_bytes = (a.partial_o && a.max_splits > 1)
             ? size_t(a.total_q_tokens) * size_t(a.h_q) * size_t(a.max_splits) * hd * sizeof(uint16_t)
@@ -649,41 +677,52 @@ struct glptx_attn {
         bool clone_kv = false;
         bool interleaved_kv = false;
         size_t kv_total_bytes = 0, k_bytes = 0, v_bytes = 0;
-        if (a.kv_pool_blocks > 0 && a.sk_blk > 0 && a.sv_blk > 0) {
-            const uint64_t diff = (a.v_cache >= a.k_cache) ? (a.v_cache - a.k_cache) : (a.k_cache - a.v_cache);
-            if (a.sk_blk == a.sv_blk && diff > 0 && diff < a.sk_blk * kv_eb) {
+        CUdeviceptr kv_base = 0;
+        if (a.kv_pool_blocks > 0 &&
+            checked_span_4d(a.kv_pool_blocks, a.sk_blk, a.page_size, a.sk_pos, a.h_kv, a.sk_head, hd, kv_eb, k_bytes) &&
+            checked_span_4d(a.kv_pool_blocks, a.sv_blk, a.page_size, a.sv_pos, a.h_kv, a.sv_head, hd, kv_eb, v_bytes)) {
+            if (ranges_overlap(a.k_cache, k_bytes, a.v_cache, v_bytes)) {
                 interleaved_kv = true;
-                kv_total_bytes = size_t(a.kv_pool_blocks) * size_t(a.sk_blk) * kv_eb;
+                kv_base = std::min(a.k_cache, a.v_cache);
+                const uint64_t kv_end = std::max(uint64_t(a.k_cache) + uint64_t(k_bytes),
+                                                 uint64_t(a.v_cache) + uint64_t(v_bytes));
+                kv_total_bytes = size_t(kv_end - uint64_t(kv_base));
                 clone_kv = (kv_total_bytes <= (size_t(2) << 30));
             } else {
-                k_bytes = size_t(a.kv_pool_blocks) * size_t(a.sk_blk) * kv_eb;
-                v_bytes = size_t(a.kv_pool_blocks) * size_t(a.sv_blk) * kv_eb;
                 clone_kv = (k_bytes + v_bytes <= (size_t(2) << 30));
             }
         }
+        const bool out_aliases_inputs =
+            can_clone_out &&
+            ((can_clone_q && ranges_overlap(a.out, out_bytes, a.q, q_bytes)) ||
+             (k_bytes && ranges_overlap(a.out, out_bytes, a.k_cache, k_bytes)) ||
+             (v_bytes && ranges_overlap(a.out, out_bytes, a.v_cache, v_bytes)));
+        const bool clone_q = can_clone_q && !out_aliases_inputs && (q_bytes <= (size_t(2) << 30));
+        const bool clone_out = can_clone_out && !out_aliases_inputs && (out_bytes <= (size_t(2) << 30));
+        if (out_aliases_inputs) clone_kv = false;
 
         const size_t copy_budget = size_t(tuner.options->l2_bytes) / 4u;
-        tune::Inputs inputs{q_bytes + active_kv_bytes, out_bytes + po_bytes + plse_bytes, copy_budget};
+        tune::Inputs inputs{(clone_q ? q_bytes : 0u) + active_kv_bytes,
+                            (clone_out ? out_bytes : 0u) + po_bytes + plse_bytes, copy_budget};
         inputs.measure_reuse = false;
 
         const size_t best = tuner.measure(
             group, a.max_q_len, names, mode, a.stream, inputs, pilot,
             [&](tune::Layer& layer) {
                 auto data = a;
-                data.q = layer.buffer(a.q, q_bytes, true);
+                if (clone_q) data.q = layer.buffer(a.q, q_bytes, true);
                 if (clone_kv) {
                     if (interleaved_kv) {
-                        const CUdeviceptr base = std::min(a.k_cache, a.v_cache);
-                        const CUdeviceptr cloned = layer.buffer(base, kv_total_bytes, true);
-                        data.k_cache = cloned + (a.k_cache - base);
-                        data.v_cache = cloned + (a.v_cache - base);
+                        const CUdeviceptr cloned = layer.buffer(kv_base, kv_total_bytes, true);
+                        data.k_cache = cloned + (a.k_cache - kv_base);
+                        data.v_cache = cloned + (a.v_cache - kv_base);
                     } else {
                         data.k_cache = layer.buffer(a.k_cache, k_bytes, true);
                         data.v_cache = layer.buffer(a.v_cache, v_bytes, true);
                     }
                 }
                 if (layer.full) {
-                    data.out = layer.buffer(a.out, out_bytes, false);
+                    if (clone_out) data.out = layer.buffer(a.out, out_bytes, false);
                     if (po_bytes) data.partial_o = layer.buffer(a.partial_o, po_bytes, false);
                     if (plse_bytes) data.partial_lse = layer.buffer(a.partial_lse, plse_bytes, false);
                 }
@@ -814,6 +853,8 @@ inline std::unique_ptr<glptx_attn> open_attention_manifest(
     require(!out->reducers.empty(), "Missing attention split-K reducer in manifest");
 
     if (!retune && doc.contains("autotuned_shapes")) {
+        const json* exact_prof = nullptr;
+        const json* sm_prof = nullptr;
         for (const auto& prof : doc.at("autotuned_shapes")) {
             bool dev_match = false;
             if (prof.contains("device") && prof.at("device").is_array()) {
@@ -821,11 +862,15 @@ inline std::unique_ptr<glptx_attn> open_attention_manifest(
                     if (d.get<std::string>() == info.name) { dev_match = true; break; }
                 }
             }
-            if (!dev_match && prof.contains("sm_count") && prof.at("sm_count").get<int>() == info.sms) {
-                dev_match = true;
+            if (dev_match) {
+                exact_prof = &prof;
+            } else if (prof.contains("sm_count") && prof.at("sm_count").get<int>() == info.sms) {
+                sm_prof = &prof;
             }
-            if (!dev_match) continue;
-            for (auto& [kstr, val] : prof.at("shapes").items()) {
+        }
+        const json* chosen_prof = exact_prof ? exact_prof : sm_prof;
+        if (chosen_prof) {
+            for (auto& [kstr, val] : chosen_prof->at("shapes").items()) {
                 glptx_detail::attn::BucketKey bk{};
                 if (!glptx_detail::attn::parse_bucket_key(kstr, bk)) continue;
                 glptx_detail::attn::Choice ch;

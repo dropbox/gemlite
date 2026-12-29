@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """64-channel MX weight panels and lane-ordered E8M0 scales."""
 
 import torch

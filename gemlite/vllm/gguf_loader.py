@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """GGUF block decoders for gemlite's A16Wn_HQQ_INT path.
 
 Supports affine block types that map onto gemlite's HQQ convention

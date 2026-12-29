@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Shared helpers, base classes, and the on-the-fly mode<->helper dispatcher."""
 
 from __future__ import annotations

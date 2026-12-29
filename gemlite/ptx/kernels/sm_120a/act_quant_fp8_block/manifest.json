@@ -43,7 +43,7 @@
         15
       ],
       "max_k": 0,
-      "body_sha256": "00654545126a9e74dd65bd26e3d151b2943dac26326fe08de4ec62d2b4ea1d05"
+      "body_sha256": "dd9561f908ad85d1bc16b6642ae39c9207275ad0775835f60ef3ed0c54c60956"
     },
     {
       "file": "act_quant_1x128_v2.ptx",
@@ -74,7 +74,7 @@
       ],
       "stride_multiple": 16,
       "max_k": 0,
-      "body_sha256": "f06feea9d26627cceb4f71db44768b1c79fe6093c6dca0a1a35d57eb0b27e20c"
+      "body_sha256": "78b7e0b1d7a13a55fbac4ddf8190aca21a0cf6c930c7c5b746479945c44a2d1c"
     },
     {
       "file": "act_quant_1x512.ptx",
@@ -92,7 +92,7 @@
         7
       ],
       "max_k": 0,
-      "body_sha256": "fe5b88156146da547ea1762a2c2402dd4f6489f419c0c2e2e50eb43932b12c13"
+      "body_sha256": "d7861863302ab5b9178a991f181d6cbbfd33b1af5e4ec9eedc1cdc622a03eaef"
     },
     {
       "file": "act_quant_4x1024.ptx",
@@ -110,7 +110,7 @@
         7
       ],
       "max_k": 0,
-      "body_sha256": "f2662ed2a91ce5ae6e78f263777d6b5f17a39da1d9830d920a8837dd71ed730d"
+      "body_sha256": "37fd24628044688be109dded4a6bbe2b8bcda749a3841f69ced035e4f36fd343"
     }
   ],
   "dispatch_profiles": [

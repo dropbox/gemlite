@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Select the manifest layout, pad K once and pack the layer for that layout."""
 
 import torch

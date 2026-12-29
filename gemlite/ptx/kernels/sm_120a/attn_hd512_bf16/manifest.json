@@ -54,7 +54,7 @@
       "shared_bytes": 81920,
       "block_m": 64,
       "block_n": 32,
-      "body_sha256": "a2823ed5f7d36d7b3a1e5c85166bca7f026fe3cbf7ec4cd9f8d963235aff03e2"
+      "body_sha256": "916f4bf4fc589cdf46c34f1eebc0276bbd523c88e770697df207a77df2f90c36"
     },
     {
       "file": "attn_verify_m64n32_w8.ptx",
@@ -64,7 +64,7 @@
       "shared_bytes": 81920,
       "block_m": 64,
       "block_n": 32,
-      "body_sha256": "df3d1b3877f111715b2def7cd85c5e6507e8ddd5c90495befd1f1ca0c2a9c54d"
+      "body_sha256": "963235f70bcefafe0d19c513286c43ad3c237615c44bf5ceeb815394908f82df"
     },
     {
       "file": "attn_decode_gqa8_w2.ptx",
@@ -74,7 +74,7 @@
       "shared_bytes": 32896,
       "block_m": 8,
       "block_n": 16,
-      "body_sha256": "c265bb4559e590b305ed55c8030ffddd74d7b9e1988248a6b1faa08e2a330439"
+      "body_sha256": "93d7a90057f62cc63848e4223402fd30f430ad1f5d2fc4339081490da5f09f67"
     },
     {
       "file": "attn_decode_gqa8_w4.ptx",
@@ -84,7 +84,7 @@
       "shared_bytes": 65792,
       "block_m": 8,
       "block_n": 16,
-      "body_sha256": "5cb3da913f54ee37f97dd16e095002210ab7a39cc671f7c88019785dab3fbce7"
+      "body_sha256": "093e843ae7d63bd5f347cbdaddd8c1a20fc2367b26dc07958b3fd44082361289"
     },
     {
       "file": "attn_splitk_reduce_c1.ptx",
@@ -93,7 +93,7 @@
       "threads": 128,
       "shared_bytes": 0,
       "dim_chunks": 1,
-      "body_sha256": "7377ef1f10f351befa1b3cd76e8ffa81d0069bba9ccfbb518b288e47af80ff12"
+      "body_sha256": "ee23eb1b1a50906b36517230ece56d19e2e9233d18c4fcdd91f52d0ca62bf031"
     },
     {
       "file": "attn_splitk_reduce_c2.ptx",
@@ -102,7 +102,7 @@
       "threads": 128,
       "shared_bytes": 0,
       "dim_chunks": 2,
-      "body_sha256": "ea8534e2fb18b9b63531e4d6a9e5af87c6ed4cb75df1e74d840219727ff9a10c"
+      "body_sha256": "3430c94e346297cc2d97b50bbf127f30cc981a4cdd6ee1251568361cb1a2887b"
     },
     {
       "file": "attn_splitk_reduce_c4.ptx",
@@ -111,7 +111,7 @@
       "threads": 128,
       "shared_bytes": 0,
       "dim_chunks": 4,
-      "body_sha256": "bfd341787859d4390b59095cff20cac106892045ed65ee6c17351012bae0d259"
+      "body_sha256": "6913f77d097f79ddc2d04347c64037e037f7e200b2e907f772fbb1b91abb15b1"
     }
   ],
   "autotuned_shapes": [

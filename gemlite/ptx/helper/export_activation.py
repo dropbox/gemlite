@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Offline SM120 NVFP4 lowering from GemLite Triton PTX. See README.md."""
 import argparse
 import hashlib
@@ -445,6 +446,7 @@ ret;
 def lower(directory, tile=1024):
     require(tile in (512, 1024, 2048), "activation tile")
     text = """// SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
 // Lowered from GemLite scale_activations_nvfp4_triton_kernel by export_activation.py.
 .version 9.0
 .target sm_120a
