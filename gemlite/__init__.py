@@ -1,4 +1,4 @@
-__version__ = "0.6.2.post1"
+__version__ = "0.7.0"
 __author__  = 'Dr. Hicham Badri'
 __credits__ = 'Mobius Labs GmbH'
 
@@ -7,6 +7,8 @@ from .core import (
     GemLiteLinear,
     DType,
     GEMLITE_ACC_DTYPE,
+    set_backend,
+    get_backend,
     set_autotune_setting,
     set_packing_bitwidth,
     set_acc_dtype,
@@ -28,6 +30,3 @@ from . import helper
 load_config  = GemLiteLinear.load_config
 cache_config = GemLiteLinear.cache_config
 reset_config = GemLiteLinear.reset_config
-
-# Auto-detect hardware FP4 packing support
-auto_detect_ptx_fp4_pack()

@@ -1,0 +1,379 @@
+{
+  "schema": 1,
+  "shape_order": ["K", "N"],
+  "models": {
+    "Llama 3.1 8B": {
+      "source": "https://huggingface.co/nvidia/Llama-3.1-8B-Instruct-FP8/blob/main/config.json",
+      "tp": 1,
+      "projections": {
+        "qkv": [4096, 6144],
+        "q": [4096, 4096],
+        "k_or_v": [4096, 1024],
+        "o": [4096, 4096],
+        "gate_up": [4096, 28672],
+        "gate_or_up": [4096, 14336],
+        "down": [14336, 4096],
+        "lm_head": [4096, 128256]
+      }
+    },
+    "Llama 3.1 70B": {
+      "source": "https://huggingface.co/NousResearch/Meta-Llama-3.1-70B-Instruct/blob/main/config.json",
+      "tp": 1,
+      "projections": {
+        "qkv": [8192, 10240],
+        "q": [8192, 8192],
+        "k_or_v": [8192, 1024],
+        "o": [8192, 8192],
+        "gate_up": [8192, 57344],
+        "gate_or_up": [8192, 28672],
+        "down": [28672, 8192],
+        "lm_head": [8192, 128256]
+      }
+    },
+    "Llama 3.1 70B TP8": {
+      "source": "https://huggingface.co/NousResearch/Meta-Llama-3.1-70B-Instruct/blob/main/config.json",
+      "tp": 8,
+      "projections": {
+        "qkv": [8192, 1280],
+        "q": [8192, 1024],
+        "k_or_v": [8192, 128],
+        "o": [1024, 8192],
+        "gate_up": [8192, 7168],
+        "gate_or_up": [8192, 3584],
+        "down": [3584, 8192]
+      }
+    },
+    "Mistral 7B v0.3": {
+      "source": "https://huggingface.co/mistralai/Mistral-7B-Instruct-v0.3/blob/main/config.json",
+      "tp": 1,
+      "projections": {
+        "qkv": [4096, 6144],
+        "q": [4096, 4096],
+        "k_or_v": [4096, 1024],
+        "o": [4096, 4096],
+        "gate_up": [4096, 28672],
+        "gate_or_up": [4096, 14336],
+        "down": [14336, 4096],
+        "lm_head": [4096, 32768]
+      }
+    },
+    "Phi-3 Mini 4K": {
+      "source": "https://huggingface.co/microsoft/Phi-3-mini-4k-instruct/blob/main/config.json",
+      "tp": 1,
+      "projections": {
+        "qkv": [3072, 9216],
+        "q": [3072, 3072],
+        "k_or_v": [3072, 3072],
+        "o": [3072, 3072],
+        "gate_up": [3072, 16384],
+        "gate_or_up": [3072, 8192],
+        "down": [8192, 3072],
+        "lm_head": [3072, 32064]
+      }
+    },
+    "Qwen2.5-7B": {
+      "source": "https://huggingface.co/Qwen/Qwen2.5-7B/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "qkv": [3584, 4608],
+        "q": [3584, 3584],
+        "k_or_v": [3584, 512],
+        "o": [3584, 3584],
+        "gate_up": [3584, 37888],
+        "gate_or_up": [3584, 18944],
+        "down": [18944, 3584],
+        "lm_head": [3584, 152064]
+      }
+    },
+    "Qwen3-0.6B": {
+      "source": "https://huggingface.co/Qwen/Qwen3-0.6B/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "qkv": [1024, 4096],
+        "q": [1024, 2048],
+        "k_or_v": [1024, 1024],
+        "o": [2048, 1024],
+        "gate_up": [1024, 6144],
+        "gate_or_up": [1024, 3072],
+        "down": [3072, 1024],
+        "lm_head": [1024, 151936]
+      }
+    },
+    "Qwen3-8B": {
+      "source": "https://huggingface.co/Qwen/Qwen3-8B/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "qkv": [4096, 6144],
+        "q": [4096, 4096],
+        "k_or_v": [4096, 1024],
+        "o": [4096, 4096],
+        "gate_up": [4096, 24576],
+        "gate_or_up": [4096, 12288],
+        "down": [12288, 4096],
+        "lm_head": [4096, 151936]
+      }
+    },
+    "Qwen3-14B": {
+      "source": "https://huggingface.co/Qwen/Qwen3-14B/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "qkv": [5120, 7168],
+        "q": [5120, 5120],
+        "k_or_v": [5120, 1024],
+        "o": [5120, 5120],
+        "gate_up": [5120, 34816],
+        "gate_or_up": [5120, 17408],
+        "down": [17408, 5120],
+        "lm_head": [5120, 151936]
+      }
+    },
+    "Qwen3-32B": {
+      "source": "https://huggingface.co/Qwen/Qwen3-32B/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "qkv": [5120, 10240],
+        "q": [5120, 8192],
+        "k_or_v": [5120, 1024],
+        "o": [8192, 5120],
+        "gate_up": [5120, 51200],
+        "gate_or_up": [5120, 25600],
+        "down": [25600, 5120],
+        "lm_head": [5120, 151936]
+      }
+    },
+    "Qwen3-30B-A3B": {
+      "source": "https://huggingface.co/Qwen/Qwen3-30B-A3B/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "qkv": [2048, 5120],
+        "q": [2048, 4096],
+        "k_or_v": [2048, 512],
+        "o": [4096, 2048],
+        "expert.gate_up": [2048, 1536],
+        "expert.gate_or_up": [2048, 768],
+        "expert.down": [768, 2048],
+        "router": [2048, 128],
+        "lm_head": [2048, 151936]
+      }
+    },
+    "DeepSeek V3": {
+      "source": "https://huggingface.co/deepseek-ai/DeepSeek-V3/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "expert.gate_up": [7168, 4096],
+        "expert.gate_or_up": [7168, 2048],
+        "expert.down": [2048, 7168],
+        "dense.gate_up": [7168, 36864],
+        "dense.gate_or_up": [7168, 18432],
+        "dense.down": [18432, 7168],
+        "q_compress": [7168, 1536],
+        "q_expand": [1536, 24576],
+        "kv_compress_rope": [7168, 576],
+        "kv_expand": [512, 32768],
+        "o": [16384, 7168],
+        "router": [7168, 256],
+        "lm_head": [7168, 129280]
+      }
+    },
+    "Muse Glimmer 1.5 30B": {
+      "source": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4",
+      "tp": 1,
+      "projections": {
+        "qkv": [6656, 4608],
+        "q": [6656, 4096],
+        "k_or_v": [6656, 256],
+        "o": [4096, 6656],
+        "gate_up": [6656, 39936],
+        "gate_or_up": [6656, 19968],
+        "down": [19968, 6656],
+        "lm_head": [6656, 202048],
+        "attention.output_gate": [6656, 4096],
+        "vision.patch": [1176, 1536],
+        "vision.qkv": [1536, 4608],
+        "vision.o": [1536, 1536],
+        "vision.fc": [1536, 8960],
+        "vision.proj": [8960, 1536],
+        "vision.adapter_fc": [6144, 4096],
+        "vision.adapter_proj": [4096, 4096],
+        "vision.to_text": [4096, 6656]
+      }
+    },
+    "Muse Glimmer 1.5 3B assistant": {
+      "source": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant",
+      "tp": 1,
+      "projections": {
+        "qkv": [6656, 6144],
+        "q": [6656, 4096],
+        "k_or_v": [6656, 1024],
+        "o": [4096, 6656],
+        "gate_up": [6656, 39936],
+        "gate_or_up": [6656, 19968],
+        "down": [19968, 6656],
+        "lm_head": [6656, 202048],
+        "context.fc": [33280, 6656],
+        "context.kv_all_layers": [6656, 10240],
+        "conv.kernel_projection": [6656, 1664],
+        "selector.hidden_projection": [6656, 256]
+      }
+    },
+    "Gemma 4 31B": {
+      "source": "https://huggingface.co/google/gemma-4-31B-it/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "sliding.qkv": [5376, 16384],
+        "sliding.q": [5376, 8192],
+        "sliding.k_or_v": [5376, 4096],
+        "sliding.o": [8192, 5376],
+        "full.qkv": [5376, 20480],
+        "full.q": [5376, 16384],
+        "full.k_or_v": [5376, 2048],
+        "full.o": [16384, 5376],
+        "gate_up": [5376, 43008],
+        "gate_or_up": [5376, 21504],
+        "down": [21504, 5376],
+        "lm_head": [5376, 262144],
+        "full.qk_tied_kv": [5376, 18432],
+        "vision.patch": [768, 1152],
+        "vision.qkv": [1152, 3456],
+        "vision.q": [1152, 1152],
+        "vision.k_or_v": [1152, 1152],
+        "vision.o": [1152, 1152],
+        "vision.gate_up": [1152, 8608],
+        "vision.gate_or_up": [1152, 4304],
+        "vision.down": [4304, 1152],
+        "vision.to_text": [1152, 5376]
+      }
+    },
+    "Gemma 4 26B-A4B": {
+      "source": "https://huggingface.co/google/gemma-4-26B-A4B-it/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "sliding.qkv": [2816, 8192],
+        "sliding.q": [2816, 4096],
+        "sliding.k_or_v": [2816, 2048],
+        "sliding.o": [4096, 2816],
+        "full.qkv": [2816, 10240],
+        "full.q": [2816, 8192],
+        "full.k_or_v": [2816, 1024],
+        "full.o": [8192, 2816],
+        "gate_up": [2816, 4224],
+        "gate_or_up": [2816, 2112],
+        "down": [2112, 2816],
+        "lm_head": [2816, 262144],
+        "full.qk_tied_kv": [2816, 9216],
+        "expert.gate_up": [2816, 1408],
+        "expert.gate_or_up": [2816, 704],
+        "expert.down": [704, 2816],
+        "router": [2816, 128],
+        "vision.patch": [768, 1152],
+        "vision.qkv": [1152, 3456],
+        "vision.q": [1152, 1152],
+        "vision.k_or_v": [1152, 1152],
+        "vision.o": [1152, 1152],
+        "vision.gate_up": [1152, 8608],
+        "vision.gate_or_up": [1152, 4304],
+        "vision.down": [4304, 1152],
+        "vision.to_text": [1152, 2816]
+      }
+    },
+    "Gemma 4 12B": {
+      "source": "https://huggingface.co/google/gemma-4-12B-it/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "sliding.qkv": [3840, 8192],
+        "sliding.q": [3840, 4096],
+        "sliding.k_or_v": [3840, 2048],
+        "sliding.o": [4096, 3840],
+        "full.qkv": [3840, 9216],
+        "full.q": [3840, 8192],
+        "full.k_or_v": [3840, 512],
+        "full.o": [8192, 3840],
+        "gate_up": [3840, 30720],
+        "gate_or_up": [3840, 15360],
+        "down": [15360, 3840],
+        "lm_head": [3840, 262144],
+        "full.qk_tied_kv": [3840, 8704],
+        "vision.patch": [6912, 3840],
+        "vision.to_text": [3840, 3840],
+        "audio.to_text": [640, 3840]
+      }
+    },
+    "Gemma 4 E4B": {
+      "source": "https://huggingface.co/google/gemma-4-E4B-it/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "sliding.qkv": [2560, 3072],
+        "sliding.q": [2560, 2048],
+        "sliding.k_or_v": [2560, 512],
+        "sliding.o": [2048, 2560],
+        "full.qkv": [2560, 6144],
+        "full.q": [2560, 4096],
+        "full.k_or_v": [2560, 1024],
+        "full.o": [4096, 2560],
+        "gate_up": [2560, 20480],
+        "gate_or_up": [2560, 10240],
+        "down": [10240, 2560],
+        "lm_head": [2560, 262144],
+        "ple.gate": [2560, 256],
+        "ple.projection": [256, 2560],
+        "ple.model_projection": [2560, 10752],
+        "vision.patch": [768, 768],
+        "vision.qkv": [768, 2304],
+        "vision.q": [768, 768],
+        "vision.k_or_v": [768, 768],
+        "vision.o": [768, 768],
+        "vision.gate_up": [768, 6144],
+        "vision.gate_or_up": [768, 3072],
+        "vision.down": [3072, 768],
+        "vision.to_text": [768, 2560],
+        "audio.subsample": [1024, 1024],
+        "audio.q_k_v_o_or_relative_k": [1024, 1024],
+        "audio.ff1": [1024, 4096],
+        "audio.ff2": [4096, 1024],
+        "audio.conv_input": [1024, 2048],
+        "audio.output": [1024, 1536],
+        "audio.to_text": [1536, 2560]
+      }
+    },
+    "Gemma 4 E2B": {
+      "source": "https://huggingface.co/google/gemma-4-E2B-it/raw/main/config.json",
+      "tp": 1,
+      "projections": {
+        "sliding.qkv": [1536, 2560],
+        "sliding.q": [1536, 2048],
+        "sliding.k_or_v": [1536, 256],
+        "sliding.o": [2048, 1536],
+        "full.qkv": [1536, 5120],
+        "full.q": [1536, 4096],
+        "full.k_or_v": [1536, 512],
+        "full.o": [4096, 1536],
+        "gate_up": [1536, 12288],
+        "gate_or_up": [1536, 6144],
+        "down": [6144, 1536],
+        "lm_head": [1536, 262144],
+        "shared_kv.gate_up": [1536, 24576],
+        "shared_kv.gate_or_up": [1536, 12288],
+        "shared_kv.down": [12288, 1536],
+        "ple.gate": [1536, 256],
+        "ple.projection": [256, 1536],
+        "ple.model_projection": [1536, 8960],
+        "vision.patch": [768, 768],
+        "vision.qkv": [768, 2304],
+        "vision.q": [768, 768],
+        "vision.k_or_v": [768, 768],
+        "vision.o": [768, 768],
+        "vision.gate_up": [768, 6144],
+        "vision.gate_or_up": [768, 3072],
+        "vision.down": [3072, 768],
+        "vision.to_text": [768, 1536],
+        "audio.subsample": [1024, 1024],
+        "audio.q_k_v_o_or_relative_k": [1024, 1024],
+        "audio.ff1": [1024, 4096],
+        "audio.ff2": [4096, 1024],
+        "audio.conv_input": [1024, 2048],
+        "audio.output": [1024, 1536],
+        "audio.to_text": [1536, 1536]
+      }
+    }
+  }
+}

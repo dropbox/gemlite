@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 # Usage: python3 test_serialization.py [--autotune]
 import sys
 _autotune = '--autotune' in sys.argv
@@ -132,15 +134,19 @@ class TestSerializationMX(unittest.TestCase):
 
     def test_calibrated_nvfp4_alpha(self):
         n, k = 128, 256
-        input_scale = torch.tensor(0.17, device=device)
-        weight_scale = torch.tensor(3.1, device=device)
-        layer = A4W4_NVFP_dynamic(device=device, dtype=compute_dtype).from_packed_weights(
-            torch.full((n, k // 2), 0x22, device=device, dtype=torch.uint8),
-            scales=torch.ones((n, k // 16), device=device).to(torch.float8_e4m3fn),
-            meta_scale=weight_scale, input_scale=input_scale,
-        )
+        # These FP32 scales distinguish the two orders of operations.
+        input_scale = torch.tensor(0.1, device=device)
+        weight_scale = torch.tensor(5.0, device=device)
+        helper = A4W4_NVFP_dynamic(device=device, dtype=compute_dtype)
+        weight = torch.full((n, k // 2), 0x22, device=device, dtype=torch.uint8)
+        scales = torch.ones((n, k // 16), device=device).to(torch.float8_e4m3fn)
+        for invalid in (None, 0.0, -1.0, float("nan"), float("inf"), torch.ones(2)):
+            with self.assertRaisesRegex(ValueError, "meta_scale"):
+                helper.from_packed_weights(weight, scales=scales, meta_scale=invalid)
+        layer = helper.from_packed_weights(weight, scales=scales, meta_scale=weight_scale, input_scale=input_scale)
         multiplier = (1.0 / input_scale).reshape(1)
-        expected = 1.0 / (weight_scale * multiplier)
+        expected = weight_scale.reciprocal() * multiplier.reciprocal()
+        self.assertFalse(torch.equal(expected, 1.0 / (weight_scale * multiplier)))
         self.assertTrue(torch.equal(layer.input_meta_scale, multiplier))
         self.assertTrue(torch.equal(layer.alpha, expected))
         self.assertIn("input_meta_scale", layer.state_dict())
@@ -153,10 +159,19 @@ class TestSerializationMX(unittest.TestCase):
         x = torch.ones((2, k), dtype=compute_dtype, device=device)
         self.assertTrue(torch.equal(layer(x), loaded(x)))
 
+        layer.meta_scale.mul_(2)
+        self.assertTrue(torch.equal(layer.get_tensor_args()[-1], expected / 2))
+        layer.input_meta_scale.mul_(2)
+        self.assertTrue(torch.equal(layer.get_tensor_args()[-1], expected / 4))
+
         # A legacy checkpoint has no calibration. Loading it into an existing
         # layer must clear both the quantizer multiplier and the derived alpha.
         legacy = layer.state_dict()
         legacy.pop("input_meta_scale")
+        missing = legacy.copy()
+        missing.pop("meta_scale")
+        with self.assertRaisesRegex(ValueError, "meta_scale"):
+            GemLiteLinearTriton().load_state_dict(missing)
         loaded[0].load_state_dict(legacy)
         self.assertIsNone(loaded[0].input_meta_scale)
         self.assertIsNone(loaded[0].alpha)

@@ -1,0 +1,624 @@
+// SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
+.version 9.0
+.target sm_120a
+.address_size 64
+.visible .entry qact_0(
+.param .u64 arg_X,
+.param .u64 arg_Y,
+.param .u64 arg_S,
+.param .u32 arg_M,
+.param .u32 arg_K,
+.param .u32 arg_stride
+)
+.reqntid 128
+{
+.reg .b64 x, y, s, gate, dst, scalep, inv2, q;
+.reg .b32 k, stride, row, col, t, off, lane, peak, amax, tmp, scale, inv;
+.reg .pred live, leader, nan;
+.reg .b16 lo, hi, code<2>;
+.reg .b32 a, b, packed<1>;
+.reg .b32 val<2>;
+ld.param.b64 x,[arg_X];
+ld.param.b64 y,[arg_Y];
+ld.param.b64 s,[arg_S];
+ld.param.b32 k,[arg_K];
+ld.param.b32 stride,[arg_stride];
+mov.u32 row,%ctaid.x;
+mov.u32 t,%tid.x;
+mov.u32 col,%ctaid.y;
+and.b32 tmp,t,127;
+mul.lo.u32 tmp,tmp,4;
+mad.lo.u32 col,col,512,tmp;
+setp.ge.u32 live,col,k;
+@live ret;
+mad.lo.u32 off,row,stride,col;
+mad.wide.u32 gate,off,2,x;
+mad.lo.u32 off,row,k,col;
+cvt.u64.u32 dst,off;
+add.u64 dst,dst,y;
+mov.b32 peak,0;
+ld.global.v2.b32 {val0,val1},[gate+0];
+and.b32 tmp,val0,0x7fff7fff;
+max.u16x2 peak,peak,tmp;
+and.b32 tmp,val1,0x7fff7fff;
+max.u16x2 peak,peak,tmp;
+// Integer maxima rank NaN above infinity and preserve tiny BF16 values.
+shl.b32 tmp,peak,16;
+and.b32 peak,peak,0xffff0000;
+max.u32 peak,peak,tmp;
+redux.sync.max.s32 amax,peak,0xffffffff;
+and.b32 lane,t,31;
+setp.eq.u32 leader,lane,0;
+shr.u32 tmp,off,7;
+mad.wide.u32 scalep,tmp,4,s;
+min.f32 tmp,amax,0f7F7F0000;
+setp.nan.f32 nan,amax,amax;
+div.rn.f32 tmp,tmp,0f43E00000;
+max.f32 tmp,tmp,0f2A7B5123;
+selp.f32 scale,amax,tmp,nan;
+@leader st.global.b32 [scalep],scale;
+rcp.rn.f32 inv,scale;
+mov.b64 inv2,{inv,inv};
+mov.b32 {lo,hi},val0;
+cvt.f32.bf16 a,lo;
+cvt.f32.bf16 b,hi;
+mov.b64 q,{a,b};
+mul.rn.f32x2 q,q,inv2;
+mov.b64 {a,b},q;
+cvt.rn.satfinite.e4m3x2.f32 code0,b,a;
+mov.b32 {lo,hi},val1;
+cvt.f32.bf16 a,lo;
+cvt.f32.bf16 b,hi;
+mov.b64 q,{a,b};
+mul.rn.f32x2 q,q,inv2;
+mov.b64 {a,b},q;
+cvt.rn.satfinite.e4m3x2.f32 code1,b,a;
+mov.b32 packed0,{code0,code1};
+st.global.b32 [dst+0],packed0;
+ret;
+}
+
+.visible .entry qact_5(
+.param .u64 arg_X,
+.param .u64 arg_Y,
+.param .u64 arg_S,
+.param .u32 arg_M,
+.param .u32 arg_K,
+.param .u32 arg_stride
+)
+.reqntid 128
+{
+.reg .b64 x, y, s, gate, up, dst, scalep;
+.reg .b32 k, stride, row, col, t, off, lane, peak, amax, tmp, scale;
+.reg .pred live, leader, nan;
+.reg .b16 lo, hi, ulo, uhi, code<2>;
+.reg .b32 a, b, u, w, d, e, packed<1>;
+.reg .b64 fp<8>;
+.reg .b32 val<2>;
+.reg .b32 mulin<2>;
+ld.param.b64 x,[arg_X];
+ld.param.b64 y,[arg_Y];
+ld.param.b64 s,[arg_S];
+ld.param.b32 k,[arg_K];
+ld.param.b32 stride,[arg_stride];
+mov.u32 row,%ctaid.x;
+mov.u32 t,%tid.x;
+mov.u32 col,%ctaid.y;
+and.b32 tmp,t,127;
+mul.lo.u32 tmp,tmp,4;
+mad.lo.u32 col,col,512,tmp;
+setp.ge.u32 live,col,k;
+@live ret;
+mad.lo.u32 off,row,stride,col;
+mad.wide.u32 gate,off,2,x;
+mad.lo.u32 off,row,k,col;
+cvt.u64.u32 dst,off;
+add.u64 dst,dst,y;
+mad.wide.u32 up,k,2,gate;
+mov.b32 peak,0;
+ld.global.v2.b32 {val0,val1},[gate+0];
+ld.global.v2.b32 {mulin0,mulin1},[up+0];
+mov.b32 {lo,hi},val0;
+mov.b32 {ulo,uhi},mulin0;
+cvt.f32.bf16 a,lo;
+cvt.f32.bf16 b,hi;
+cvt.f32.bf16 u,ulo;
+cvt.f32.bf16 w,uhi;
+// Keep SiLU and the gate product in FP32 until conversion to E4M3.
+// Reduce -gate to a base-2 exponent and a fractional remainder for 1 + exp(-gate).
+{
+.reg .b32 ex, p, r, i, t;
+neg.f32 ex,a;
+fma.rn.ftz.f32 t,ex,0f3BBB989D,0f3F000000;
+cvt.ftz.sat.f32.f32 t,t;
+fma.rm.ftz.f32 p,t,0f437C0000,0f4B400001;
+add.rn.f32 i,p,0fCB40007F;
+neg.f32 i,i;
+fma.rn.ftz.f32 r,ex,0f3FB8AA3B,i;
+fma.rn.ftz.f32 r,ex,0f32A57060,r;
+shl.b32 p,p,23;
+ex2.approx.ftz.f32 r,r;
+fma.rn.f32 d,r,p,0f3F800000;
+}
+{
+.reg .b32 ex, p, r, i, t;
+neg.f32 ex,b;
+fma.rn.ftz.f32 t,ex,0f3BBB989D,0f3F000000;
+cvt.ftz.sat.f32.f32 t,t;
+fma.rm.ftz.f32 p,t,0f437C0000,0f4B400001;
+add.rn.f32 i,p,0fCB40007F;
+neg.f32 i,i;
+fma.rn.ftz.f32 r,ex,0f3FB8AA3B,i;
+fma.rn.ftz.f32 r,ex,0f32A57060,r;
+shl.b32 p,p,23;
+ex2.approx.ftz.f32 r,r;
+fma.rn.f32 e,r,p,0f3F800000;
+}
+rcp.rn.f32 d,d;
+rcp.rn.f32 e,e;
+mul.rn.f32 a,a,d;
+mul.rn.f32 b,b,e;
+mul.rn.f32 a,a,u;
+mul.rn.f32 b,b,w;
+mov.b64 fp0,{a,b};
+abs.f32 tmp,a;
+max.u32 peak,peak,tmp;
+abs.f32 tmp,b;
+max.u32 peak,peak,tmp;
+mov.b32 {lo,hi},val1;
+mov.b32 {ulo,uhi},mulin1;
+cvt.f32.bf16 a,lo;
+cvt.f32.bf16 b,hi;
+cvt.f32.bf16 u,ulo;
+cvt.f32.bf16 w,uhi;
+{
+.reg .b32 ex, p, r, i, t;
+neg.f32 ex,a;
+fma.rn.ftz.f32 t,ex,0f3BBB989D,0f3F000000;
+cvt.ftz.sat.f32.f32 t,t;
+fma.rm.ftz.f32 p,t,0f437C0000,0f4B400001;
+add.rn.f32 i,p,0fCB40007F;
+neg.f32 i,i;
+fma.rn.ftz.f32 r,ex,0f3FB8AA3B,i;
+fma.rn.ftz.f32 r,ex,0f32A57060,r;
+shl.b32 p,p,23;
+ex2.approx.ftz.f32 r,r;
+fma.rn.f32 d,r,p,0f3F800000;
+}
+{
+.reg .b32 ex, p, r, i, t;
+neg.f32 ex,b;
+fma.rn.ftz.f32 t,ex,0f3BBB989D,0f3F000000;
+cvt.ftz.sat.f32.f32 t,t;
+fma.rm.ftz.f32 p,t,0f437C0000,0f4B400001;
+add.rn.f32 i,p,0fCB40007F;
+neg.f32 i,i;
+fma.rn.ftz.f32 r,ex,0f3FB8AA3B,i;
+fma.rn.ftz.f32 r,ex,0f32A57060,r;
+shl.b32 p,p,23;
+ex2.approx.ftz.f32 r,r;
+fma.rn.f32 e,r,p,0f3F800000;
+}
+rcp.rn.f32 d,d;
+rcp.rn.f32 e,e;
+mul.rn.f32 a,a,d;
+mul.rn.f32 b,b,e;
+mul.rn.f32 a,a,u;
+mul.rn.f32 b,b,w;
+mov.b64 fp1,{a,b};
+abs.f32 tmp,a;
+max.u32 peak,peak,tmp;
+abs.f32 tmp,b;
+max.u32 peak,peak,tmp;
+redux.sync.max.s32 amax,peak,0xffffffff;
+and.b32 lane,t,31;
+setp.eq.u32 leader,lane,0;
+shr.u32 tmp,off,7;
+mad.wide.u32 scalep,tmp,4,s;
+min.f32 tmp,amax,0f7F7F0000;
+setp.nan.f32 nan,amax,amax;
+div.rn.f32 tmp,tmp,0f43E00000;
+max.f32 tmp,tmp,0f36924925;
+selp.f32 scale,amax,tmp,nan;
+@leader st.global.b32 [scalep],scale;
+mov.b64 {a,b},fp0;
+div.rn.f32 a,a,scale;
+div.rn.f32 b,b,scale;
+cvt.rn.satfinite.e4m3x2.f32 code0,b,a;
+mov.b64 {a,b},fp1;
+div.rn.f32 a,a,scale;
+div.rn.f32 b,b,scale;
+cvt.rn.satfinite.e4m3x2.f32 code1,b,a;
+mov.b32 packed0,{code0,code1};
+st.global.b32 [dst+0],packed0;
+ret;
+}
+
+.visible .entry qact_6(
+.param .u64 arg_X,
+.param .u64 arg_Y,
+.param .u64 arg_S,
+.param .u32 arg_M,
+.param .u32 arg_K,
+.param .u32 arg_stride
+)
+.reqntid 128
+{
+.reg .b64 x, y, s, gate, up, dst, scalep;
+.reg .b32 k, stride, row, col, t, off, lane, peak, amax, tmp, scale;
+.reg .pred live, leader, nan;
+.reg .b16 lo, hi, ulo, uhi, code<2>;
+.reg .b32 a, b, u, w, d, e, packed<1>;
+.reg .b64 fp<8>;
+.reg .b32 val<2>;
+.reg .b32 mulin<2>;
+ld.param.b64 x,[arg_X];
+ld.param.b64 y,[arg_Y];
+ld.param.b64 s,[arg_S];
+ld.param.b32 k,[arg_K];
+ld.param.b32 stride,[arg_stride];
+mov.u32 row,%ctaid.x;
+mov.u32 t,%tid.x;
+mov.u32 col,%ctaid.y;
+and.b32 tmp,t,127;
+mul.lo.u32 tmp,tmp,4;
+mad.lo.u32 col,col,512,tmp;
+setp.ge.u32 live,col,k;
+@live ret;
+mad.lo.u32 off,row,stride,col;
+mad.wide.u32 gate,off,2,x;
+mad.lo.u32 off,row,k,col;
+cvt.u64.u32 dst,off;
+add.u64 dst,dst,y;
+mad.wide.u32 up,k,2,gate;
+mov.b32 peak,0;
+ld.global.v2.b32 {val0,val1},[gate+0];
+ld.global.v2.b32 {mulin0,mulin1},[up+0];
+mov.b32 {lo,hi},val0;
+mov.b32 {ulo,uhi},mulin0;
+cvt.f32.bf16 a,lo;
+cvt.f32.bf16 b,hi;
+cvt.f32.bf16 u,ulo;
+cvt.f32.bf16 w,uhi;
+{
+.reg .b32 gx, gabs, gc0, gc1, gc2, gc3, gc4, gc5, gc6, gp, gs, ge;
+.reg .pred gbig;
+mul.f32 gx,a,0f3F3504F3;
+abs.ftz.f32 gabs,gx;
+setp.ge.f32 gbig,gabs,0f3F8060FE;
+mov.b32 gc6,0f38EB4C3A;
+mov.b32 gc5,0fBAAE005B;
+mov.b32 gc4,0f3C09919F;
+mov.b32 gc3,0fBD24D99A;
+mov.b32 gc2,0f3E235519;
+mov.b32 gc1,0f3F69B4F9;
+mov.b32 gc0,0f3F210A14;
+@gbig bra $ge_qact_6_a0;
+mul.f32 gabs,gx,gx;
+mov.b32 gc6,0f38B1E96A;
+mov.b32 gc5,0fBA574D20;
+mov.b32 gc4,0f3BAAD5EA;
+mov.b32 gc3,0fBCDC1BE7;
+mov.b32 gc2,0f3DE718AF;
+mov.b32 gc1,0fBEC093AC;
+mov.b32 gc0,0f3E0375D3;
+$ge_qact_6_a0:
+fma.rn.ftz.f32 gp,gc6,gabs,gc5;
+fma.rn.ftz.f32 gp,gp,gabs,gc4;
+fma.rn.ftz.f32 gp,gp,gabs,gc3;
+fma.rn.ftz.f32 gp,gp,gabs,gc2;
+fma.rn.ftz.f32 gp,gp,gabs,gc1;
+fma.rn.ftz.f32 gp,gp,gabs,gc0;
+neg.f32 gs,gabs;
+selp.f32 gs,gs,gx,gbig;
+fma.rn.ftz.f32 ge,gp,gs,gs;
+@!gbig bra $gd_qact_6_a0;
+ex2.approx.ftz.f32 gp,ge;
+sub.f32 gp,0f3F800000,gp;
+and.b32 gs,gx,0x80000000;
+or.b32 ge,gs,gp;
+$gd_qact_6_a0:
+mul.rn.f32 gp,a,0f3F000000;
+fma.rn.f32 a,gp,ge,gp;
+}
+mul.rn.f32 a,a,u;
+{
+.reg .b32 gx, gabs, gc0, gc1, gc2, gc3, gc4, gc5, gc6, gp, gs, ge;
+.reg .pred gbig;
+mul.f32 gx,b,0f3F3504F3;
+abs.ftz.f32 gabs,gx;
+setp.ge.f32 gbig,gabs,0f3F8060FE;
+mov.b32 gc6,0f38EB4C3A;
+mov.b32 gc5,0fBAAE005B;
+mov.b32 gc4,0f3C09919F;
+mov.b32 gc3,0fBD24D99A;
+mov.b32 gc2,0f3E235519;
+mov.b32 gc1,0f3F69B4F9;
+mov.b32 gc0,0f3F210A14;
+@gbig bra $ge_qact_6_b0;
+mul.f32 gabs,gx,gx;
+mov.b32 gc6,0f38B1E96A;
+mov.b32 gc5,0fBA574D20;
+mov.b32 gc4,0f3BAAD5EA;
+mov.b32 gc3,0fBCDC1BE7;
+mov.b32 gc2,0f3DE718AF;
+mov.b32 gc1,0fBEC093AC;
+mov.b32 gc0,0f3E0375D3;
+$ge_qact_6_b0:
+fma.rn.ftz.f32 gp,gc6,gabs,gc5;
+fma.rn.ftz.f32 gp,gp,gabs,gc4;
+fma.rn.ftz.f32 gp,gp,gabs,gc3;
+fma.rn.ftz.f32 gp,gp,gabs,gc2;
+fma.rn.ftz.f32 gp,gp,gabs,gc1;
+fma.rn.ftz.f32 gp,gp,gabs,gc0;
+neg.f32 gs,gabs;
+selp.f32 gs,gs,gx,gbig;
+fma.rn.ftz.f32 ge,gp,gs,gs;
+@!gbig bra $gd_qact_6_b0;
+ex2.approx.ftz.f32 gp,ge;
+sub.f32 gp,0f3F800000,gp;
+and.b32 gs,gx,0x80000000;
+or.b32 ge,gs,gp;
+$gd_qact_6_b0:
+mul.rn.f32 gp,b,0f3F000000;
+fma.rn.f32 b,gp,ge,gp;
+}
+mul.rn.f32 b,b,w;
+mov.b64 fp0,{a,b};
+abs.f32 tmp,a;
+max.u32 peak,peak,tmp;
+abs.f32 tmp,b;
+max.u32 peak,peak,tmp;
+mov.b32 {lo,hi},val1;
+mov.b32 {ulo,uhi},mulin1;
+cvt.f32.bf16 a,lo;
+cvt.f32.bf16 b,hi;
+cvt.f32.bf16 u,ulo;
+cvt.f32.bf16 w,uhi;
+{
+.reg .b32 gx, gabs, gc0, gc1, gc2, gc3, gc4, gc5, gc6, gp, gs, ge;
+.reg .pred gbig;
+mul.f32 gx,a,0f3F3504F3;
+abs.ftz.f32 gabs,gx;
+setp.ge.f32 gbig,gabs,0f3F8060FE;
+mov.b32 gc6,0f38EB4C3A;
+mov.b32 gc5,0fBAAE005B;
+mov.b32 gc4,0f3C09919F;
+mov.b32 gc3,0fBD24D99A;
+mov.b32 gc2,0f3E235519;
+mov.b32 gc1,0f3F69B4F9;
+mov.b32 gc0,0f3F210A14;
+@gbig bra $ge_qact_6_a1;
+mul.f32 gabs,gx,gx;
+mov.b32 gc6,0f38B1E96A;
+mov.b32 gc5,0fBA574D20;
+mov.b32 gc4,0f3BAAD5EA;
+mov.b32 gc3,0fBCDC1BE7;
+mov.b32 gc2,0f3DE718AF;
+mov.b32 gc1,0fBEC093AC;
+mov.b32 gc0,0f3E0375D3;
+$ge_qact_6_a1:
+fma.rn.ftz.f32 gp,gc6,gabs,gc5;
+fma.rn.ftz.f32 gp,gp,gabs,gc4;
+fma.rn.ftz.f32 gp,gp,gabs,gc3;
+fma.rn.ftz.f32 gp,gp,gabs,gc2;
+fma.rn.ftz.f32 gp,gp,gabs,gc1;
+fma.rn.ftz.f32 gp,gp,gabs,gc0;
+neg.f32 gs,gabs;
+selp.f32 gs,gs,gx,gbig;
+fma.rn.ftz.f32 ge,gp,gs,gs;
+@!gbig bra $gd_qact_6_a1;
+ex2.approx.ftz.f32 gp,ge;
+sub.f32 gp,0f3F800000,gp;
+and.b32 gs,gx,0x80000000;
+or.b32 ge,gs,gp;
+$gd_qact_6_a1:
+mul.rn.f32 gp,a,0f3F000000;
+fma.rn.f32 a,gp,ge,gp;
+}
+mul.rn.f32 a,a,u;
+{
+.reg .b32 gx, gabs, gc0, gc1, gc2, gc3, gc4, gc5, gc6, gp, gs, ge;
+.reg .pred gbig;
+mul.f32 gx,b,0f3F3504F3;
+abs.ftz.f32 gabs,gx;
+setp.ge.f32 gbig,gabs,0f3F8060FE;
+mov.b32 gc6,0f38EB4C3A;
+mov.b32 gc5,0fBAAE005B;
+mov.b32 gc4,0f3C09919F;
+mov.b32 gc3,0fBD24D99A;
+mov.b32 gc2,0f3E235519;
+mov.b32 gc1,0f3F69B4F9;
+mov.b32 gc0,0f3F210A14;
+@gbig bra $ge_qact_6_b1;
+mul.f32 gabs,gx,gx;
+mov.b32 gc6,0f38B1E96A;
+mov.b32 gc5,0fBA574D20;
+mov.b32 gc4,0f3BAAD5EA;
+mov.b32 gc3,0fBCDC1BE7;
+mov.b32 gc2,0f3DE718AF;
+mov.b32 gc1,0fBEC093AC;
+mov.b32 gc0,0f3E0375D3;
+$ge_qact_6_b1:
+fma.rn.ftz.f32 gp,gc6,gabs,gc5;
+fma.rn.ftz.f32 gp,gp,gabs,gc4;
+fma.rn.ftz.f32 gp,gp,gabs,gc3;
+fma.rn.ftz.f32 gp,gp,gabs,gc2;
+fma.rn.ftz.f32 gp,gp,gabs,gc1;
+fma.rn.ftz.f32 gp,gp,gabs,gc0;
+neg.f32 gs,gabs;
+selp.f32 gs,gs,gx,gbig;
+fma.rn.ftz.f32 ge,gp,gs,gs;
+@!gbig bra $gd_qact_6_b1;
+ex2.approx.ftz.f32 gp,ge;
+sub.f32 gp,0f3F800000,gp;
+and.b32 gs,gx,0x80000000;
+or.b32 ge,gs,gp;
+$gd_qact_6_b1:
+mul.rn.f32 gp,b,0f3F000000;
+fma.rn.f32 b,gp,ge,gp;
+}
+mul.rn.f32 b,b,w;
+mov.b64 fp1,{a,b};
+abs.f32 tmp,a;
+max.u32 peak,peak,tmp;
+abs.f32 tmp,b;
+max.u32 peak,peak,tmp;
+redux.sync.max.s32 amax,peak,0xffffffff;
+and.b32 lane,t,31;
+setp.eq.u32 leader,lane,0;
+shr.u32 tmp,off,7;
+mad.wide.u32 scalep,tmp,4,s;
+min.f32 tmp,amax,0f7F7F0000;
+setp.nan.f32 nan,amax,amax;
+div.rn.f32 tmp,tmp,0f43E00000;
+max.f32 tmp,tmp,0f36924925;
+selp.f32 scale,amax,tmp,nan;
+@leader st.global.b32 [scalep],scale;
+.reg .b32 inv;
+.reg .b64 inv2, q;
+rcp.rn.f32 inv,scale;
+mov.b64 inv2,{inv,inv};
+mul.rn.f32x2 q,fp0,inv2;
+mov.b64 {a,b},q;
+cvt.rn.satfinite.e4m3x2.f32 code0,b,a;
+mul.rn.f32x2 q,fp1,inv2;
+mov.b64 {a,b},q;
+cvt.rn.satfinite.e4m3x2.f32 code1,b,a;
+mov.b32 packed0,{code0,code1};
+st.global.b32 [dst+0],packed0;
+ret;
+}
+
+.visible .entry qact_7(
+.param .u64 arg_X,
+.param .u64 arg_Y,
+.param .u64 arg_S,
+.param .u32 arg_M,
+.param .u32 arg_K,
+.param .u32 arg_stride
+)
+.reqntid 128
+{
+.reg .b64 x, y, s, gate, up, dst, scalep;
+.reg .b32 k, stride, row, col, t, off, lane, peak, amax, tmp, scale;
+.reg .pred live, leader, nan;
+.reg .b16 lo, hi, ulo, uhi, code<2>;
+.reg .b32 a, b, u, w, d, e, packed<1>;
+.reg .b64 fp<8>;
+.reg .b32 val<2>;
+.reg .b32 mulin<2>;
+ld.param.b64 x,[arg_X];
+ld.param.b64 y,[arg_Y];
+ld.param.b64 s,[arg_S];
+ld.param.b32 k,[arg_K];
+ld.param.b32 stride,[arg_stride];
+mov.u32 row,%ctaid.x;
+mov.u32 t,%tid.x;
+mov.u32 col,%ctaid.y;
+and.b32 tmp,t,127;
+mul.lo.u32 tmp,tmp,4;
+mad.lo.u32 col,col,512,tmp;
+setp.ge.u32 live,col,k;
+@live ret;
+mad.lo.u32 off,row,stride,col;
+mad.wide.u32 gate,off,2,x;
+mad.lo.u32 off,row,k,col;
+cvt.u64.u32 dst,off;
+add.u64 dst,dst,y;
+mad.wide.u32 up,k,2,gate;
+mov.b32 peak,0;
+ld.global.v2.b32 {val0,val1},[gate+0];
+ld.global.v2.b32 {mulin0,mulin1},[up+0];
+mov.b32 {lo,hi},val0;
+mov.b32 {ulo,uhi},mulin0;
+cvt.f32.bf16 a,lo;
+cvt.f32.bf16 b,hi;
+cvt.f32.bf16 u,ulo;
+cvt.f32.bf16 w,uhi;
+{
+.reg .b32 gx2, gp, gt;
+mul.rn.f32 gx2,a,a;
+fma.rn.f32 gp,gx2,0f3D372713,0f3F800000;
+mul.rn.f32 gp,gp,a;
+mul.rn.f32 gp,gp,0f3F4C422A;
+tanh.approx.f32 gt,gp;
+mul.rn.f32 gp,a,0f3F000000;
+fma.rn.f32 a,gp,gt,gp;
+}
+mul.rn.f32 a,a,u;
+{
+.reg .b32 gx2, gp, gt;
+mul.rn.f32 gx2,b,b;
+fma.rn.f32 gp,gx2,0f3D372713,0f3F800000;
+mul.rn.f32 gp,gp,b;
+mul.rn.f32 gp,gp,0f3F4C422A;
+tanh.approx.f32 gt,gp;
+mul.rn.f32 gp,b,0f3F000000;
+fma.rn.f32 b,gp,gt,gp;
+}
+mul.rn.f32 b,b,w;
+mov.b64 fp0,{a,b};
+abs.f32 tmp,a;
+max.u32 peak,peak,tmp;
+abs.f32 tmp,b;
+max.u32 peak,peak,tmp;
+mov.b32 {lo,hi},val1;
+mov.b32 {ulo,uhi},mulin1;
+cvt.f32.bf16 a,lo;
+cvt.f32.bf16 b,hi;
+cvt.f32.bf16 u,ulo;
+cvt.f32.bf16 w,uhi;
+{
+.reg .b32 gx2, gp, gt;
+mul.rn.f32 gx2,a,a;
+fma.rn.f32 gp,gx2,0f3D372713,0f3F800000;
+mul.rn.f32 gp,gp,a;
+mul.rn.f32 gp,gp,0f3F4C422A;
+tanh.approx.f32 gt,gp;
+mul.rn.f32 gp,a,0f3F000000;
+fma.rn.f32 a,gp,gt,gp;
+}
+mul.rn.f32 a,a,u;
+{
+.reg .b32 gx2, gp, gt;
+mul.rn.f32 gx2,b,b;
+fma.rn.f32 gp,gx2,0f3D372713,0f3F800000;
+mul.rn.f32 gp,gp,b;
+mul.rn.f32 gp,gp,0f3F4C422A;
+tanh.approx.f32 gt,gp;
+mul.rn.f32 gp,b,0f3F000000;
+fma.rn.f32 b,gp,gt,gp;
+}
+mul.rn.f32 b,b,w;
+mov.b64 fp1,{a,b};
+abs.f32 tmp,a;
+max.u32 peak,peak,tmp;
+abs.f32 tmp,b;
+max.u32 peak,peak,tmp;
+redux.sync.max.s32 amax,peak,0xffffffff;
+and.b32 lane,t,31;
+setp.eq.u32 leader,lane,0;
+shr.u32 tmp,off,7;
+mad.wide.u32 scalep,tmp,4,s;
+min.f32 tmp,amax,0f7F7F0000;
+setp.nan.f32 nan,amax,amax;
+div.rn.f32 tmp,tmp,0f43E00000;
+max.f32 tmp,tmp,0f36924925;
+selp.f32 scale,amax,tmp,nan;
+@leader st.global.b32 [scalep],scale;
+.reg .b32 inv;
+.reg .b64 inv2, q;
+rcp.rn.f32 inv,scale;
+mov.b64 inv2,{inv,inv};
+mul.rn.f32x2 q,fp0,inv2;
+mov.b64 {a,b},q;
+cvt.rn.satfinite.e4m3x2.f32 code0,b,a;
+mul.rn.f32x2 q,fp1,inv2;
+mov.b64 {a,b},q;
+cvt.rn.satfinite.e4m3x2.f32 code1,b,a;
+mov.b32 packed0,{code0,code1};
+st.global.b32 [dst+0],packed0;
+ret;
+}

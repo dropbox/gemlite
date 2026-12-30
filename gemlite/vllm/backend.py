@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """Route pre-quantized checkpoints through gemlite by subclassing vLLM's
 QuantizationConfigs and overriding get_quant_method. Also the env-driven
 entry point (`patch_vllm`) and the vLLM plugin hook (`register`).
@@ -27,6 +28,7 @@ except ModuleNotFoundError:
     AWQMarlinConfig = AWQConfig
     _AUTO_AWQ = True
     _AWQ_LINEAR_METHODS = (AWQLinearMethod, AutoAWQMarlinLinearMethod)
+from vllm.model_executor.layers.quantization.compressed_tensors import schemes as ct_schemes
 from vllm.model_executor.layers.quantization.compressed_tensors.compressed_tensors import (  # noqa: E501
     CompressedTensorsConfig,
 )
@@ -35,17 +37,6 @@ from vllm.model_executor.layers.quantization.compressed_tensors.schemes import (
     CompressedTensorsW8A16Fp8,
 )
 from vllm.model_executor.layers.quantization.fp8 import Fp8Config, Fp8LinearMethod
-try:
-    from vllm.model_executor.layers.quantization.gguf import (
-        GGUFConfig, GGUFLinearMethod,
-    )
-    _HAS_GGUF = True
-except ModuleNotFoundError:
-    from vllm.model_executor.layers.linear import LinearMethodBase
-    from vllm.model_executor.layers.quantization.base_config import QuantizationConfig
-    GGUFConfig = QuantizationConfig
-    GGUFLinearMethod = LinearMethodBase
-    _HAS_GGUF = False
 try:
     from vllm.model_executor.layers.quantization.gptq import (
         GPTQConfig, GPTQLinearMethod,
@@ -68,17 +59,27 @@ except ImportError:
         ModelOptLinearMethod as ModelOptNvFp4LinearMethod,
     )
 
+try:
+    from vllm.model_executor.layers.quantization.modelopt import (
+        ModelOptMxFp8Config, ModelOptLinearMethod,
+    )
+except ImportError:
+    ModelOptMxFp8Config = None
+
+from gemlite import get_backend
 from gemlite.triton_kernels.config import BLOCK_QUANT_SIZE
 
-from .common import load_cache
+import torch
+
+from .common import is_layer_skipped, load_cache
 from .schemes import (
     GemliteAwqLinearMethod, GemliteCTW4A4Fp4, GemliteCTW4A4Mxfp4,
     GemliteCTW4A8Mxfp4, GemliteCTW4A16Fp4, GemliteCTW4A16Mxfp4, GemliteCTW8A8Fp8,
     GemliteCTW8A16Fp8, GemliteCTW8A8Mxfp8,
     GemliteCTW8A8Int8, GemliteCTWNA16Int,
     GemliteFp8BlockLinearMethod, GemliteFp8PerTensorLinearMethod,
-    GemliteA16W4GroupLinearMethod, GemliteGGUFLinearMethod,
-    GemliteNvFp4LinearMethod,
+    GemliteA16W4GroupLinearMethod,
+    GemliteNvFp4LinearMethod, GemliteMxFp8LinearMethod,
 )
 
 
@@ -86,8 +87,14 @@ logger = logging.getLogger(__name__)
 
 
 _VLLM_ENV_DEFAULTS = {
+    "GEMLITE_BACKEND": "triton",
+    "GEMLITE_PTX_MANIFEST": "",
     "VLLM_GEMLITE_ENABLE": "0",
     "VLLM_GEMLITE_FUSE_ACT_QUANT": "1",
+    "VLLM_GEMLITE_USE_VLLM_QUANT": "0",
+    "GEMLITE_GEMM_ORDERED_K": "0",
+    "VLLM_GEMLITE_FUSE_RMSNORM_QUANT": "1",
+    "VLLM_GEMLITE_ATTENTION": "1",
     "VLLM_GEMLITE_ENABLE_LIST": "",
     "VLLM_GEMLITE_ONTHEFLY_QUANT": "",
     "VLLM_GEMLITE_SKIP_MODULES": "lm_head,visual,vision",
@@ -129,12 +136,11 @@ SUPPORTED = {
     "A16W8_FP8",            # FP8 weight-only per-channel
     "A16W8_INT8",           # INT8 weight-only
     "A8W8_INT8_DYNAMIC",    # INT8 dynamic
-    "A8W8_MXFP_DYNAMIC",    # MXFP8 dynamic (compressed-tensors)
+    "A8W8_MXFP_DYNAMIC",    # MXFP8 dynamic (compressed-tensors; ModelOpt MXFP8 on PTX backend)
     "A4W4_NVFP_DYNAMIC",    # NVFP4 (ModelOpt + compressed-tensors)
     "A8W4_MXFP_DYNAMIC",    # MXFP4 weights + dynamic MXFP8 activations
     "A4W4_MXFP_DYNAMIC",    # MXFP4 dynamic
     "A16W4_MXFP",           # MXFP4 weight-only
-    "A16W2_HQQ_INT",        # GGUF Q2_K int2 weight-only
     "A16W4_HQQ_INT",        # HQQ/GPTQ/AWQ int4 weight-only
     "A16W8_HQQ_INT",        # HQQ/GPTQ/AWQ int8 weight-only
 }
@@ -143,7 +149,47 @@ _ALIASES = {"A16W4_INT": "A16W4_HQQ_INT", "A16W8_INT": "A16W8_HQQ_INT"}
 _HQQ_TOGGLE = {4: "A16W4_HQQ_INT", 8: "A16W8_HQQ_INT"}
 _PATCHED = False
 _ENABLED: set[str] = set()
+_SKIP_MODULES: list[str] = []
 _OVERRIDES: dict[str, type] = {}
+_REGISTRY_ORIGINALS: dict[str, type] = {}
+
+
+def _layer_skipped(prefix: str) -> bool:
+    return is_layer_skipped(prefix, _SKIP_MODULES)
+
+
+def _ptx_incompatibility_reason(layer, k_align: int) -> str | None:
+    if get_backend() != "ptx":
+        return None
+    dtype = getattr(layer, "params_dtype", None)
+    if dtype is not None and dtype != torch.bfloat16:
+        return f"params_dtype={dtype} (requires bfloat16)"
+    n = getattr(layer, "output_size_per_partition", None)
+    if n is None:
+        n = getattr(layer, "output_size", None)
+    k = getattr(layer, "input_size_per_partition", None)
+    if k is None:
+        k = getattr(layer, "input_size", None)
+    if not (isinstance(n, int) and isinstance(k, int) and n > 0 and k > 0):
+        return f"unknown layer shape (N={n}, K={k})"
+    if n % 64 != 0:
+        return f"output_size N={n} not divisible by 64"
+    packed_k = ((k + k_align - 1) // k_align) * k_align
+    if n * packed_k >= (1 << 31):
+        return f"N*packed_K={n}*{packed_k} exceeds int32 indexing"
+    return None
+
+
+def _ptx_compatible(layer, k_align: int, prefix: str = "") -> bool:
+    reason = _ptx_incompatibility_reason(layer, k_align)
+    if reason is not None:
+        logger.warning(
+            "GemLite PTX GEMM skipped at %s (falling back to stock): %s",
+            prefix or "<unnamed>",
+            reason,
+        )
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -163,16 +209,20 @@ class GemliteFp8Config(Fp8Config):
 
     def get_quant_method(self, layer, prefix):
         method = super().get_quant_method(layer, prefix)
-        if not (isinstance(method, Fp8LinearMethod)
+        if _layer_skipped(prefix) or not (isinstance(method, Fp8LinearMethod)
                 and self.is_checkpoint_fp8_serialized):
             return method
-        if self._block_ok() and "A8W8_FP8_DYNAMIC" in _ENABLED:
+        if self.weight_block_size is not None and not self._block_ok() and "A8W8_FP8_DYNAMIC" in _ENABLED:
+            logger.warning("GemLite FP8 block GEMM skipped at %s (falling back to stock): "
+                           "unsupported weight_block_size=%s (requires [%d, %d])",
+                           prefix, self.weight_block_size, BLOCK_QUANT_SIZE, BLOCK_QUANT_SIZE)
+        if self._block_ok() and "A8W8_FP8_DYNAMIC" in _ENABLED and _ptx_compatible(layer, 128, prefix):
             return GemliteFp8BlockLinearMethod(self)
         if (self.weight_block_size is None
                 and self.activation_scheme == "dynamic"):
-            if "A8W8_FP8_DYNAMIC" in _ENABLED:
+            if "A8W8_FP8_DYNAMIC" in _ENABLED and _ptx_compatible(layer, 32, prefix):
                 return GemliteFp8PerTensorLinearMethod(self)
-            if "A16W8_FP8" in _ENABLED:
+            if "A16W8_FP8" in _ENABLED and get_backend() != "ptx":
                 return GemliteFp8PerTensorLinearMethod(self, weight_only=True)
         return method
 
@@ -190,18 +240,49 @@ class GemliteModelOptNvFp4Config(ModelOptNvFp4Config):
         method = super().get_quant_method(layer, prefix)
         # Legacy configs only support NVFP4 and lack quant_method.
         # Newer configs also handle W4A16; this wrapper expects W4A4.
-        if (isinstance(method, ModelOptNvFp4LinearMethod)
+        if (not _layer_skipped(prefix)
+                and isinstance(method, ModelOptNvFp4LinearMethod)
                 and (not hasattr(self, "quant_method")
                      or self.quant_method == "NVFP4")
-                and "A4W4_NVFP_DYNAMIC" in _ENABLED):
+                and "A4W4_NVFP_DYNAMIC" in _ENABLED
+                and _ptx_compatible(layer, 256, prefix)):
             return GemliteNvFp4LinearMethod(self, method)
         return method
+
+
+if ModelOptMxFp8Config is not None:
+    class GemliteModelOptMxFp8Config(ModelOptMxFp8Config):
+        def get_quant_method(self, layer, prefix):
+            method = super().get_quant_method(layer, prefix)
+            if (not _layer_skipped(prefix)
+                    and "A8W8_MXFP_DYNAMIC" in _ENABLED and self.quant_method == "MXFP8"
+                    and isinstance(method, ModelOptLinearMethod)
+                    and _ptx_compatible(layer, 64, prefix)):
+                return GemliteMxFp8LinearMethod(self, method)
+            return method
 
 
 class GemliteCompressedTensorsConfig(CompressedTensorsConfig):
     @classmethod
     def get_name(cls):
         return "compressed-tensors"
+
+    def get_quant_method(self, layer, prefix):
+        if _layer_skipped(prefix):
+            return CompressedTensorsConfig.get_quant_method(self, layer, prefix)
+        method = super().get_quant_method(layer, prefix)
+        scheme = getattr(layer, "scheme", None)
+        if get_backend() == "ptx" and scheme is not None:
+            k_align = None
+            if isinstance(scheme, (GemliteCTW4A4Fp4, GemliteCTW4A4Mxfp4)):
+                k_align = 256
+            elif GemliteCTW8A8Mxfp8 is not None and isinstance(scheme, GemliteCTW8A8Mxfp8):
+                k_align = 64
+            elif isinstance(scheme, GemliteCTW8A8Fp8):
+                k_align = 128 if scheme.weight_block_size is not None else 32
+            if k_align is not None and not _ptx_compatible(layer, k_align, prefix):
+                return CompressedTensorsConfig.get_quant_method(self, layer, prefix)
+        return method
 
     def _get_scheme_from_parts(self, weight_quant, input_quant,
                                output_quant=None, format=None, layer_name=None):
@@ -212,9 +293,22 @@ class GemliteCompressedTensorsConfig(CompressedTensorsConfig):
                 and input_quant is not None and input_quant.dynamic
                 and self._is_mxfp8(input_quant)):
             return GemliteCTW8A8Mxfp8()
-        if self._is_nvfp4_format(weight_quant) and input_quant is None:
-            if _ENABLED & {"A16W4_MXFP", "A4W4_NVFP_DYNAMIC"}:
+        if input_quant is None:
+            nvfp4 = self._is_nvfp4_format(weight_quant)
+            mxfp4 = self._is_mxfp4(weight_quant)
+            if get_backend() == "ptx" and (nvfp4 or mxfp4):
+                # The unified vLLM MXFP4 loader defaults to dynamic FP4 on CUDA.
+                # Request its weight-only path explicitly to preserve 16-bit inputs.
+                if mxfp4 and not hasattr(ct_schemes, "CompressedTensorsW4A16Mxfp4"):
+                    return ct_schemes.CompressedTensorsW4A4Mxfp4(activation_quant_key=None)
+                return super()._get_scheme_from_parts(
+                    weight_quant, input_quant, output_quant=output_quant,
+                    format=format, layer_name=layer_name,
+                )
+            if nvfp4 and _ENABLED & {"A16W4_MXFP", "A4W4_NVFP_DYNAMIC"}:
                 return GemliteCTW4A16Fp4()
+            if mxfp4 and "A16W4_MXFP" in _ENABLED:
+                return GemliteCTW4A16Mxfp4()
         is_mxfp4_w4a8 = (
             hasattr(self, "_is_mxfp4_w4a8_fp8")
             and self._is_mxfp4_w4a8_fp8(weight_quant, input_quant)
@@ -225,13 +319,19 @@ class GemliteCompressedTensorsConfig(CompressedTensorsConfig):
             and str(getattr(input_quant, "type", "")).lower().endswith("float")
         )
         if is_mxfp4_w4a8:
+            # Enabling PTX A4W4 must preserve the activation precision of W4A8 checkpoints.
+            if get_backend() == "ptx":
+                return super()._get_scheme_from_parts(
+                    weight_quant, input_quant, output_quant=output_quant,
+                    format=format, layer_name=layer_name,
+                )
             if "A8W4_MXFP_DYNAMIC" in _ENABLED:
                 return GemliteCTW4A8Mxfp4()
             if "A4W4_MXFP_DYNAMIC" in _ENABLED:
                 return GemliteCTW4A4Mxfp4()
             if "A16W4_MXFP" in _ENABLED:
                 return GemliteCTW4A16Mxfp4()
-        if self._is_mxfp4(weight_quant):
+        if input_quant is not None and self._is_mxfp4(weight_quant):
             if "A4W4_MXFP_DYNAMIC" in _ENABLED:
                 return GemliteCTW4A4Mxfp4()
             if "A16W4_MXFP" in _ENABLED:
@@ -354,7 +454,7 @@ class GemliteGptqConfig(GPTQConfig):
 
     def get_quant_method(self, layer, prefix):
         method = super().get_quant_method(layer, prefix)
-        if isinstance(method, GPTQLinearMethod) and _gptq_enabled(self):
+        if not _layer_skipped(prefix) and isinstance(method, GPTQLinearMethod) and _gptq_enabled(self):
             is_v1 = getattr(self, "checkpoint_format", "") != "gptq_v2"
             return _gptq_method(self, method, is_v1)
         return method
@@ -368,7 +468,7 @@ class GemliteGptqMarlinConfig(GPTQMarlinConfig):
         return "gptq_marlin"
 
     def get_quant_method(self, layer, prefix):
-        if (_gptq_enabled(self) and isinstance(layer, LinearBase)
+        if (not _layer_skipped(prefix) and _gptq_enabled(self) and isinstance(layer, LinearBase)
                 and self.is_sym):
             stock = GPTQLinearMethod(GPTQConfig(
                 weight_bits=self.weight_bits, group_size=self.group_size,
@@ -388,7 +488,7 @@ class GemliteAwqConfig(AWQConfig):
 
     def get_quant_method(self, layer, prefix):
         method = super().get_quant_method(layer, prefix)
-        if isinstance(method, _AWQ_LINEAR_METHODS) and _gptq_enabled(self):
+        if not _layer_skipped(prefix) and isinstance(method, _AWQ_LINEAR_METHODS) and _gptq_enabled(self):
             return _awq_method(self, method)
         return method
 
@@ -401,7 +501,7 @@ class GemliteAwqMarlinConfig(AWQMarlinConfig):
         return "awq_marlin"
 
     def get_quant_method(self, layer, prefix):
-        if _gptq_enabled(self) and isinstance(layer, LinearBase):
+        if not _layer_skipped(prefix) and _gptq_enabled(self) and isinstance(layer, LinearBase):
             stock = AWQLinearMethod(AWQConfig(
                 weight_bits=self.weight_bits, group_size=self.group_size,
                 zero_point=self.zero_point,
@@ -412,47 +512,17 @@ class GemliteAwqMarlinConfig(AWQMarlinConfig):
 
 
 # ---------------------------------------------------------------------------
-# GGUF
-# ---------------------------------------------------------------------------
-
-_GGUF_TOGGLES = frozenset({"A16W2_HQQ_INT", "A16W4_HQQ_INT", "A16W8_HQQ_INT"})
-
-
-class GemliteGGUFConfig(GGUFConfig):
-    """Wrap stock GGUFLinearMethod with GemliteGGUFLinearMethod for supported
-    affine block types:
-        Q4_0 / Q4_1 / Q4_K -> A16W4_HQQ_INT
-        Q8_0               -> A16W8_HQQ_INT
-        Q2_K               -> A16W2_HQQ_INT
-    Unsupported types (Q3_K/Q5_K/Q6_K, IQ_*, MoE, embedding) fall through."""
-
-    @classmethod
-    def get_name(cls):
-        return "gguf"
-
-    def get_quant_method(self, layer, prefix):
-        method = super().get_quant_method(layer, prefix)
-        if (type(method) is GGUFLinearMethod
-                and _ENABLED & _GGUF_TOGGLES):
-            return GemliteGGUFLinearMethod(self)
-        return method
-
-
-# ---------------------------------------------------------------------------
 # enable_gemlite
 # ---------------------------------------------------------------------------
 
 _V2_SUPPORTED_METHODS = (
-    "GemliteNvFp4LinearMethod",
+    "GemliteNvFp4LinearMethod", "GemliteMxFp8LinearMethod",
     "GemliteFp8BlockLinearMethod",
     "GemliteFp8PerTensorLinearMethod",
     "GemliteA16W4GroupLinearMethod",
     "GemliteAwqLinearMethod",
     "GemliteA16W8Int8LinearMethod",
     "GemliteA8W8Int8DynamicLinearMethod",
-    # GGUF uses the legacy weight loader (shard_id / data_container) — keep it
-    # OFF the v2 list or fused qkv/gate_up loading routes to load_qkv_weight
-    # which isn't set up on plain UninitializedParameters.
 )
 
 
@@ -468,6 +538,9 @@ def _register_v2_methods() -> None:
 
 def _build_overrides() -> dict[str, type]:
     o: dict[str, type] = {}
+    if (get_backend() == "ptx" and ModelOptMxFp8Config is not None
+            and "A8W8_MXFP_DYNAMIC" in _ENABLED):
+        o["modelopt_mxfp8"] = GemliteModelOptMxFp8Config
     if _ENABLED & {"A8W8_FP8_DYNAMIC", "A16W8_FP8"}:
         o["fp8"] = GemliteFp8Config
     if "A4W4_NVFP_DYNAMIC" in _ENABLED:
@@ -490,33 +563,39 @@ def _build_overrides() -> dict[str, type]:
         else:
             o["awq"] = GemliteAwqConfig
             o["awq_marlin"] = GemliteAwqMarlinConfig
-    if _HAS_GGUF and _ENABLED & _GGUF_TOGGLES:
-        o["gguf"] = GemliteGGUFConfig
     return o
 
 
 def _maybe_install_activation_fusion():
-    if os.getenv("VLLM_GEMLITE_FUSE_ACT_QUANT", _VLLM_ENV_DEFAULTS["VLLM_GEMLITE_FUSE_ACT_QUANT"]) == "1":
-        from .fusion import install_activation_fusion
+    from .fusion import install_activation_fusion, rmsnorm_fusion_enabled
+    if os.getenv("VLLM_GEMLITE_FUSE_ACT_QUANT", "1") == "1" or rmsnorm_fusion_enabled():
         install_activation_fusion()
 
 
 def enable_gemlite(names: Optional[Iterable[str]] = None) -> None:
     """Swap vLLM's quant-config registry so requested types load through
-    gemlite. `names=None` enables every type in `SUPPORTED`."""
+    gemlite. With `names=None` enable all schemes supported by the backend."""
     global _PATCHED, _ENABLED, _OVERRIDES
     import vllm.model_executor.layers.quantization as _vq
 
-    requested = {_ALIASES.get(n, n)
-                 for n in (set(names) if names is not None else SUPPORTED)}
+    # A mixed checkpoint can also contain MXFP8 or other vLLM-native layers.
+    # Only claim schemes for which this backend implements the full linear.
+    available = SUPPORTED
+    if get_backend() == "ptx":
+        from gemlite.ptx.packing import VLLM_SCHEMES
+        available = VLLM_SCHEMES
+    requested = {_ALIASES.get(n, n) for n in (names if names is not None else available)}
     unknown = requested - SUPPORTED
     if unknown:
         raise ValueError(f"Unknown gemlite quant names: {sorted(unknown)}. "
                          f"Supported: {sorted(SUPPORTED)}")
+    if requested - available:
+        raise ValueError(f"Unsupported {get_backend()} schemes: {sorted(requested - available)}")
     _ENABLED = requested
 
     load_cache()
     _register_v2_methods()
+    previous = _OVERRIDES
     _OVERRIDES = _build_overrides()
 
     if not _PATCHED:
@@ -542,13 +621,21 @@ def enable_gemlite(names: Optional[Iterable[str]] = None) -> None:
                 _mod.get_quantization_config = _patched
         _PATCHED = True
 
+    # Recent vLLM uses a list of supported names. Only mapping-based versions
+    # need class replacement, and a narrower enable list must restore stock entries.
     registry = getattr(_vq, "QUANTIZATION_METHODS", None)
-    if registry is not None:
+    if isinstance(registry, dict):
+        for name in previous.keys() - _OVERRIDES.keys():
+            original = _REGISTRY_ORIGINALS.pop(name, None)
+            if registry.get(name) is previous[name]:
+                if original is None:
+                    del registry[name]
+                else:
+                    registry[name] = original
         for name, cls in _OVERRIDES.items():
-            try:
-                registry[name] = cls
-            except Exception:
-                pass
+            if name in registry and registry[name] is not previous.get(name):
+                _REGISTRY_ORIGINALS[name] = registry[name]
+            registry[name] = cls
 
     if _ENABLED:
         _maybe_install_activation_fusion()
@@ -561,6 +648,9 @@ def enable_gemlite(names: Optional[Iterable[str]] = None) -> None:
 # Env vars:
 #   VLLM_GEMLITE_ENABLE         -- "0"/"1" (default "0"). Pre-quantized path.
 #   VLLM_GEMLITE_FUSE_ACT_QUANT -- "0"/"1" (default "1"). Eligible GemLite layers only.
+#   VLLM_GEMLITE_USE_VLLM_QUANT -- "1" explicitly delegates input quantization to vLLM.
+#   GEMLITE_GEMM_ORDERED_K  -- "1" restricts PTX GEMMs to the ordered K profile.
+#   VLLM_GEMLITE_FUSE_RMSNORM_QUANT -- "0" to disable native PTX fusion (default "1").
 #   VLLM_GEMLITE_ENABLE_LIST    -- comma-separated subset of SUPPORTED names.
 #   VLLM_GEMLITE_ONTHEFLY_QUANT -- preset name; on-the-fly quantization.
 #   VLLM_GEMLITE_SKIP_MODULES   -- comma-separated skip list overrides.
@@ -589,21 +679,59 @@ def _split_csv(val: str) -> list[str]:
     return [s.strip() for s in val.split(",") if s.strip()]
 
 
+def _register_ptx_attention() -> None:
+    ptx_active = (
+        os.environ.get("GEMLITE_BACKEND") == "ptx"
+        and (
+            os.environ.get("VLLM_GEMLITE_ENABLE", "0") != "0"
+            or bool(os.environ.get("VLLM_GEMLITE_ONTHEFLY_QUANT"))
+        )
+        and os.environ.get("VLLM_GEMLITE_ATTENTION", "1") != "0"
+    )
+    try:
+        from .attention import (
+            install_gemlite_ptx_attention_auto_select,
+            register_gemlite_ptx_attention_backend,
+        )
+        register_gemlite_ptx_attention_backend()
+        if ptx_active:
+            install_gemlite_ptx_attention_auto_select()
+        elif (
+            os.environ.get("GEMLITE_BACKEND") == "ptx"
+            and os.environ.get("VLLM_GEMLITE_ATTENTION", "1") == "0"
+        ):
+            logger.warning("GemLite PTX attention auto-selection disabled (VLLM_GEMLITE_ATTENTION=0)")
+    except Exception as e:
+        if ptx_active:
+            logger.warning("Failed to register GEMLITE_PTX attention backend: %s", e)
+        else:
+            logger.debug("Skipping GEMLITE_PTX attention backend registration: %s", e)
+
+
 def patch_vllm() -> None:
     """Idempotent. Called from vllm/engine/__init__.py at import time."""
     global _APPLIED
     if _APPLIED:
         return
+    if os.getenv("VLLM_GEMLITE_ENABLE", "0") != "0" or os.getenv("VLLM_GEMLITE_ONTHEFLY_QUANT"):
+        if "GEMLITE_BACKEND" in os.environ:
+            from gemlite import set_backend
+            set_backend(os.environ["GEMLITE_BACKEND"])
     _APPLIED = True
+    _register_ptx_attention()
 
+    global _SKIP_MODULES
     skip_env = os.environ.get("VLLM_GEMLITE_SKIP_MODULES")
-    skip_modules = _split_csv(skip_env) if skip_env else list(_DEFAULT_SKIP)
+    skip_modules = _split_csv(skip_env) if skip_env is not None else list(_DEFAULT_SKIP)
+    _SKIP_MODULES = list(skip_modules)
 
     if os.environ.get("VLLM_GEMLITE_ENABLE", "0") != "0":
         names_env = os.environ.get("VLLM_GEMLITE_ENABLE_LIST")
         try:
             enable_gemlite(_split_csv(names_env) if names_env else None)
         except Exception as e:
+            if os.environ.get("GEMLITE_BACKEND") == "ptx":
+                raise
             logger.warning("enable_gemlite failed: %s", e)
 
     mode = os.environ.get("VLLM_GEMLITE_ONTHEFLY_QUANT")
@@ -628,6 +756,8 @@ def register() -> None:
         from . import onthefly  # noqa: F401  (registers gemlite_onthefly)
         patch_vllm()
     except Exception as e:
+        if "GEMLITE_BACKEND" in os.environ:
+            raise
         logger.warning("gemlite plugin register() failed: %s", e)
 
 
@@ -639,4 +769,6 @@ if os.environ.get("VLLM_GEMLITE_ENABLE", "0") != "0" or os.environ.get(
     try:
         patch_vllm()
     except Exception as _e:
+        if "GEMLITE_BACKEND" in os.environ:
+            raise
         logger.warning("gemlite backend import-time autopatch failed: %s", _e)

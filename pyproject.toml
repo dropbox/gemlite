@@ -1,3 +1,7 @@
 [build-system]
-requires = ["setuptools>=64", "wheel"]
+requires = [
+    "setuptools>=70.1",
+    "wheel",
+    "nvidia-cuda-runtime>=13,<14; sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+]
 build-backend = "setuptools.build_meta"

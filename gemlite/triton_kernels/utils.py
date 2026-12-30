@@ -8,7 +8,6 @@ from triton.runtime import driver
 from ..dtypes import *
 
 GEMLITE_USE_NATIVE_ATOMIC_BFP16 = True
-GPU_COMPUTE_CAPABILITY = torch.cuda.get_device_capability()[0]
 
 # TMA descriptors require a global memory allocation
 from typing import Optional
@@ -200,7 +199,7 @@ def is_divisible(dividend, divisor):
     return dividend % divisor == 0
 
 def is_hip():
-    return triton.runtime.driver.active.get_current_target().backend == "hip"
+    return torch.version.hip is not None
 
 def gpu_has_more_shared_memory(
     ref_gpus=(
@@ -210,7 +209,7 @@ def gpu_has_more_shared_memory(
         "6000",
     ),
 ):
-    gpu_name = torch.cuda.get_device_properties(0).name.lower()
+    gpu_name = torch.cuda.get_device_properties(torch.cuda.current_device()).name.lower()
     return any(g in gpu_name for g in ref_gpus)
 
 def gpu_supports_float16_acc(
@@ -219,7 +218,7 @@ def gpu_supports_float16_acc(
               "3090", "3080", "3070", "3060",
               "2080", "2070"]
 ):
-    gpu_name = torch.cuda.get_device_properties(0).name.lower()
+    gpu_name = torch.cuda.get_device_properties(torch.cuda.current_device()).name.lower()
     return True in [g in gpu_name for g in ref_gpus]
 
 def estimate_shared_memory_per_block(nargs, block_size_m, block_size_n, block_size_k, num_stages, load_scales_as_block):
@@ -408,22 +407,21 @@ def prune_mx_decode(configs, nargs, *, split_k):
                                 pre_hook=init_to_zero('c_ptr') if parts > 1 else None)
 
 
-def gpu_supports_bfloat16_atomicadd():
+def gpu_supports_bfloat16_atomicadd(device=None):
     #Triton tl.atomic_add doens't support bfloat16 on older GPUs.
-    return (GPU_COMPUTE_CAPABILITY >= 9) and GEMLITE_USE_NATIVE_ATOMIC_BFP16
+    return GEMLITE_USE_NATIVE_ATOMIC_BFP16 and torch.cuda.get_device_capability(device)[0] >= 9
 
-def splitk_output_dtype(input_dtype, output_dtype, elements_per_sample):
+def splitk_output_dtype(input_dtype, output_dtype, elements_per_sample, device=None):
     # Repeated BF16 atomic adds lose precision for packed weight-only projections.
     if output_dtype == DType.BF16.value:
-        if not gpu_supports_bfloat16_atomicadd() or (input_dtype == DType.BF16.value and elements_per_sample > 1):
+        if not gpu_supports_bfloat16_atomicadd(device) or (input_dtype == DType.BF16.value and elements_per_sample > 1):
             return torch.float32
     return DTYPE_TO_TORCH[output_dtype]
 
 
-NUM_SMS = torch.cuda.get_device_properties("cuda").multi_processor_count
 def get_num_SMs(device):
-    #return torch.cuda.get_device_properties(device).multi_processor_count
-    return NUM_SMS #cache it to avoid driver ping - should be ok as multi-gpu systems tend to have the same devices
+    return torch.cuda.get_device_properties(device).multi_processor_count
+
 
 #Only powers of 2
 def generate_autotune_lookup_v1(max_m=16384):
@@ -466,7 +464,9 @@ M_MAPPING = generate_autotune_lookup_v2(M_MAXVAL, mode='next')
 def get_closest_m(M):
     return M_MAPPING[M] if M <= M_MAXVAL else M_MAXVAL
     
-def get_gpu_shared_memory(device=0):
+def get_gpu_shared_memory(device=None):
+    if device is None:
+        device = torch.cuda.current_device()
     return driver.active.utils.get_device_properties(device).get("max_shared_mem", 0)
 
 ###################################################################################

@@ -1,0 +1,418 @@
+// gemlite_ptx {"id":"gemm_16x64x128","operation":"dense_mxfp8_bf16","target":"sm_120a","layout":"gemlite_mxfp8_w64_k32","constraints":{"fixed_nk":null,"m_tail":true,"mnk_multiple":[16,64,128],"index_bits":32,"pointer_alignment":16,"n_tail":false},"entry":"gemm_MX_kernel","kernel_type":"dense","launch":{"abi":"dense_mxfp8_v1","grid":"ceil(M/BM)*ceil(N/BN)","threads":96,"shared_bytes":56448,"params":[["b","ptr"],["m","i32"],["n","i32"],["k","i32"],["maps","tensormap[5]"]],"tensor_maps":[["a",128,16,128],["sa",128,4,0],["sb",64,4,0],["c",32,16,64],["b",128,32,0]],"stages":5,"panels_per_stage":2,"activation_map_rank":2},"accumulation":"fp32","constexpr":{"BLOCK_SIZE_M":16,"BLOCK_SIZE_N":64,"BLOCK_SIZE_K":128,"group_size":32,"W_nbits":8,"elements_per_sample":1,"meta_dtype":"ue8m0","acc_dtype":"fp32","output_dtype":"bf16","use_tma":true},"body_sha256":"53d0873a2142b834adf6ccaa8e85760a30618243490ba1177d0dcad49359b9df","origin":"gemlite.ptx.mxfp8_w64","schema":1}
+// SPDX-License-Identifier: Apache-2.0
+// Author: Dr. Hicham Badri
+.version 9.0
+.target sm_120a
+.address_size 64
+.extern .shared .align 1024 .b8 global_smem[];
+.visible .entry gemm_MX_kernel(
+.param .u64 arg_b,
+.param .u32 arg_m,
+.param .u32 arg_n,
+.param .u32 arg_k,
+.param .align 128 .b8 maps[640]
+)
+.reqntid 96
+{
+// Each compute warp owns 16 rows by 32 channels. A producer warp
+// transfers two W64 panels and the corresponding four K32 scale groups.
+.reg .b32 %r<29>, %a<8>, %b<8>, %sa<4>, %sb<4>, %c<16>, %h<4>;
+.reg .b32 %kpos, %stage, %barrier, %phase, %row, %col, %barriers, %width, %smem;
+.reg .b64 %map<5>, %base, %streaming;
+.reg .pred %init, %math, %lead, %done, %ready, %free, %wrapped;
+mov.u32 %r0, %tid.x;
+mov.u32 %r1, %ctaid.x;
+mov.u32 %smem, global_smem;
+ld.param.u32 %r3, [arg_n];
+ld.param.u32 %width, [arg_k];
+shr.u32 %r5, %r3, 6;
+div.u32 %row, %r1, %r5;
+rem.u32 %col, %r1, %r5;
+shl.b32 %row, %row, 4;
+shl.b32 %col, %col, 6;
+mov.b64 %base, maps;
+cvta.param.u64 %map0, %base;
+setp.eq.u32 %init, %r0, 0;
+// Five 11264-byte stages, followed by ready and release barriers.
+// Per stage: 2048 B A, 8192 B W, 256 B SW, 512 B SA, 256 B alignment.
+add.u32 %barriers, %smem, 56320;
+add.u64 %map1, %map0, 128;
+add.u64 %map2, %map0, 256;
+add.u64 %map3, %map0, 384;
+add.u64 %map4, %map0, 512;
+@%init prefetch.tensormap [%map0];
+@%init prefetch.tensormap [%map1];
+@%init prefetch.tensormap [%map2];
+@%init prefetch.tensormap [%map3];
+@%init prefetch.tensormap [%map4];
+@%init mbarrier.init.shared::cta.b64 [%barriers+0], 1;
+@%init mbarrier.init.shared::cta.b64 [%barriers+64], 2;
+@%init mbarrier.init.shared::cta.b64 [%barriers+8], 1;
+@%init mbarrier.init.shared::cta.b64 [%barriers+72], 2;
+@%init mbarrier.init.shared::cta.b64 [%barriers+16], 1;
+@%init mbarrier.init.shared::cta.b64 [%barriers+80], 2;
+@%init mbarrier.init.shared::cta.b64 [%barriers+24], 1;
+@%init mbarrier.init.shared::cta.b64 [%barriers+88], 2;
+@%init mbarrier.init.shared::cta.b64 [%barriers+32], 1;
+@%init mbarrier.init.shared::cta.b64 [%barriers+96], 2;
+fence.proxy.async.shared::cta;
+bar.sync 0;
+setp.lt.u32 %math, %r0, 64;
+mov.u32 %kpos, 0;
+mov.u32 %stage, 0;
+mov.u32 %barrier, %barriers;
+mov.u32 %phase, 0;
+@%math bra $compute;
+setp.eq.u32 %lead, %r0, 64;
+@!%lead bra $finish;
+shr.u32 %r13, %col, 1;
+and.b32 %r14, %row, 0xffffff80;
+mov.u32 %phase, 1;
+// Stream the weight panels and their scales. Keep the normal policy for A.
+createpolicy.fractional.L2::evict_first.b64 %streaming, 1.0;
+
+// The first pass fills empty slots. Later passes wait for every reader.
+$issue:
+setp.lt.u32 %free, %kpos, 640;
+@%free bra $load;
+$room:
+mbarrier.try_wait.parity.shared::cta.b64 %ready, [%barrier+64], %phase;
+@!%ready bra $room;
+fence.proxy.async.shared::cta;
+$load:
+add.u32 %r15, %smem, %stage;
+add.u32 %r16, %r15, 2048;
+add.u32 %r17, %r15, 10240;
+add.u32 %r18, %r17, 256;
+shr.u32 %r19, %kpos, 6;
+shr.u32 %r20, %kpos, 5;
+mbarrier.arrive.expect_tx.shared::cta.b64 _, [%barrier], 11008;
+cp.async.bulk.tensor.3d.shared::cta.global.mbarrier::complete_tx::bytes.L2::cache_hint [%r16], [%map4, {0, %r13, %r19}], [%barrier], %streaming;
+cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes [%r15], [%map0, {%kpos, %row}], [%barrier];
+cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes.L2::cache_hint [%r17], [%map2, {%col, %r20}], [%barrier], %streaming;
+cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes [%r18], [%map1, {%r14, %r20}], [%barrier];
+add.u32 %kpos, %kpos, 128;
+add.u32 %stage, %stage, 11264;
+add.u32 %barrier, %barrier, 8;
+setp.eq.u32 %wrapped, %stage, 56320;
+@%wrapped mov.u32 %stage, 0;
+@%wrapped mov.u32 %barrier, %barriers;
+@%wrapped xor.b32 %phase, %phase, 1;
+setp.ge.u32 %done, %kpos, %width;
+@%done bra $finish;
+
+setp.lt.u32 %free, %kpos, 640;
+@%free bra $load_1;
+$room_1:
+mbarrier.try_wait.parity.shared::cta.b64 %ready, [%barrier+64], %phase;
+@!%ready bra $room_1;
+fence.proxy.async.shared::cta;
+$load_1:
+add.u32 %r15, %smem, %stage;
+add.u32 %r16, %r15, 2048;
+add.u32 %r17, %r15, 10240;
+add.u32 %r18, %r17, 256;
+shr.u32 %r19, %kpos, 6;
+shr.u32 %r20, %kpos, 5;
+mbarrier.arrive.expect_tx.shared::cta.b64 _, [%barrier], 11008;
+cp.async.bulk.tensor.3d.shared::cta.global.mbarrier::complete_tx::bytes.L2::cache_hint [%r16], [%map4, {0, %r13, %r19}], [%barrier], %streaming;
+cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes [%r15], [%map0, {%kpos, %row}], [%barrier];
+cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes.L2::cache_hint [%r17], [%map2, {%col, %r20}], [%barrier], %streaming;
+cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes [%r18], [%map1, {%r14, %r20}], [%barrier];
+add.u32 %kpos, %kpos, 128;
+add.u32 %stage, %stage, 11264;
+add.u32 %barrier, %barrier, 8;
+setp.eq.u32 %wrapped, %stage, 56320;
+@%wrapped mov.u32 %stage, 0;
+@%wrapped mov.u32 %barrier, %barriers;
+@%wrapped xor.b32 %phase, %phase, 1;
+setp.ge.u32 %done, %kpos, %width;
+@!%done bra $issue;
+bra $finish;
+
+$compute:
+shr.u32 %r13, %r0, 5;
+and.b32 %r14, %r0, 31;
+setp.eq.u32 %lead, %r14, 0;
+// A is 128-byte swizzled. W already carries the W64 swizzle.
+and.b32 %r15, %r14, 7;
+mul.lo.u32 %r16, %r15, 144;
+and.b32 %r17, %r14, 24;
+shl.b32 %r17, %r17, 1;
+xor.b32 %r18, %r16, %r17;
+xor.b32 %r19, %r18, 64;
+and.b32 %r16, %r14, 15;
+shl.b32 %r16, %r16, 6;
+mad.lo.u32 %r16, %r13, 2048, %r16;
+and.b32 %r17, %r14, 6;
+shl.b32 %r17, %r17, 3;
+and.b32 %r20, %r14, 16;
+xor.b32 %r17, %r17, %r20;
+or.b32 %r20, %r16, %r17;
+xor.b32 %r21, %r20, 32;
+
+// W scales follow [N/64,8,4,2]. A scales use the row's lane in a 128-row group.
+mad.lo.u32 %r22, %r14, 2, %r13;
+and.b32 %r23, %r14, 1;
+shl.b32 %r23, %r23, 6;
+and.b32 %r17, %r14, 28;
+mad.lo.u32 %r23, %r17, 2, %r23;
+bfe.u32 %r17, %row, 5, 2;
+add.u32 %r23, %r23, %r17;
+bfe.u32 %r17, %row, 4, 1;
+mad.lo.u32 %r23, %r17, 4, %r23;
+mov.b32 %c0, 0;
+mov.b32 %c1, 0;
+mov.b32 %c2, 0;
+mov.b32 %c3, 0;
+mov.b32 %c4, 0;
+mov.b32 %c5, 0;
+mov.b32 %c6, 0;
+mov.b32 %c7, 0;
+mov.b32 %c8, 0;
+mov.b32 %c9, 0;
+mov.b32 %c10, 0;
+mov.b32 %c11, 0;
+mov.b32 %c12, 0;
+mov.b32 %c13, 0;
+mov.b32 %c14, 0;
+mov.b32 %c15, 0;
+
+$await:
+mbarrier.try_wait.parity.shared::cta.b64 %ready, [%barrier], %phase;
+@!%ready bra $await;
+add.u32 %r24, %smem, %stage;
+add.u32 %r25, %r24, %r22;
+add.u32 %r26, %r24, %r23;
+ld.shared.u8 %sb0, [%r25+10240];
+ld.shared.u8 %sa0, [%r26+10496];
+ld.shared.u8 %sb1, [%r25+10304];
+ld.shared.u8 %sa1, [%r26+10624];
+ld.shared.u8 %sb2, [%r25+10368];
+ld.shared.u8 %sa2, [%r26+10752];
+ld.shared.u8 %sb3, [%r25+10432];
+ld.shared.u8 %sa3, [%r26+10880];
+add.u32 %r27, %r24, %r18;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a0, %a1, %a2, %a3}, [%r27+0];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a4, %a5, %a6, %a7}, [%r27+1024];
+add.u32 %r28, %r24, %r20;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b0, %b1, %b2, %b3}, [%r28+2048];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b4, %b5, %b6, %b7}, [%r28+3072];
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c0, %c1, %c2, %c3}, {%b0, %b1, %b2, %b3}, {%a0, %a1}, {%c0, %c1, %c2, %c3}, %sb0, {0,0}, %sa0, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c4, %c5, %c6, %c7}, {%b0, %b1, %b2, %b3}, {%a4, %a5}, {%c4, %c5, %c6, %c7}, %sb0, {0,0}, %sa0, {0,1};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c8, %c9, %c10, %c11}, {%b4, %b5, %b6, %b7}, {%a0, %a1}, {%c8, %c9, %c10, %c11}, %sb0, {0,1}, %sa0, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c12, %c13, %c14, %c15}, {%b4, %b5, %b6, %b7}, {%a4, %a5}, {%c12, %c13, %c14, %c15}, %sb0, {0,1}, %sa0, {0,1};
+add.u32 %r28, %r24, %r21;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b0, %b1, %b2, %b3}, [%r28+2048];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b4, %b5, %b6, %b7}, [%r28+3072];
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c0, %c1, %c2, %c3}, {%b0, %b1, %b2, %b3}, {%a2, %a3}, {%c0, %c1, %c2, %c3}, %sb1, {0,0}, %sa1, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c4, %c5, %c6, %c7}, {%b0, %b1, %b2, %b3}, {%a6, %a7}, {%c4, %c5, %c6, %c7}, %sb1, {0,0}, %sa1, {0,1};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c8, %c9, %c10, %c11}, {%b4, %b5, %b6, %b7}, {%a2, %a3}, {%c8, %c9, %c10, %c11}, %sb1, {0,1}, %sa1, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c12, %c13, %c14, %c15}, {%b4, %b5, %b6, %b7}, {%a6, %a7}, {%c12, %c13, %c14, %c15}, %sb1, {0,1}, %sa1, {0,1};
+add.u32 %r27, %r24, %r19;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a0, %a1, %a2, %a3}, [%r27+0];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a4, %a5, %a6, %a7}, [%r27+1024];
+add.u32 %r28, %r24, %r20;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b0, %b1, %b2, %b3}, [%r28+6144];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b4, %b5, %b6, %b7}, [%r28+7168];
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c0, %c1, %c2, %c3}, {%b0, %b1, %b2, %b3}, {%a0, %a1}, {%c0, %c1, %c2, %c3}, %sb2, {0,0}, %sa2, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c4, %c5, %c6, %c7}, {%b0, %b1, %b2, %b3}, {%a4, %a5}, {%c4, %c5, %c6, %c7}, %sb2, {0,0}, %sa2, {0,1};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c8, %c9, %c10, %c11}, {%b4, %b5, %b6, %b7}, {%a0, %a1}, {%c8, %c9, %c10, %c11}, %sb2, {0,1}, %sa2, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c12, %c13, %c14, %c15}, {%b4, %b5, %b6, %b7}, {%a4, %a5}, {%c12, %c13, %c14, %c15}, %sb2, {0,1}, %sa2, {0,1};
+add.u32 %r28, %r24, %r21;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b0, %b1, %b2, %b3}, [%r28+6144];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b4, %b5, %b6, %b7}, [%r28+7168];
+// The last four MMAs consume registers only. All lanes have read the stage.
+bar.warp.sync 0xffffffff;
+@%lead mbarrier.arrive.shared::cta.b64 _, [%barrier+64];
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c0, %c1, %c2, %c3}, {%b0, %b1, %b2, %b3}, {%a2, %a3}, {%c0, %c1, %c2, %c3}, %sb3, {0,0}, %sa3, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c4, %c5, %c6, %c7}, {%b0, %b1, %b2, %b3}, {%a6, %a7}, {%c4, %c5, %c6, %c7}, %sb3, {0,0}, %sa3, {0,1};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c8, %c9, %c10, %c11}, {%b4, %b5, %b6, %b7}, {%a2, %a3}, {%c8, %c9, %c10, %c11}, %sb3, {0,1}, %sa3, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c12, %c13, %c14, %c15}, {%b4, %b5, %b6, %b7}, {%a6, %a7}, {%c12, %c13, %c14, %c15}, %sb3, {0,1}, %sa3, {0,1};
+add.u32 %kpos, %kpos, 128;
+add.u32 %stage, %stage, 11264;
+add.u32 %barrier, %barrier, 8;
+setp.eq.u32 %wrapped, %stage, 56320;
+@%wrapped mov.u32 %stage, 0;
+@%wrapped mov.u32 %barrier, %barriers;
+@%wrapped xor.b32 %phase, %phase, 1;
+setp.ge.u32 %done, %kpos, %width;
+@%done bra $finish;
+
+$await_1:
+mbarrier.try_wait.parity.shared::cta.b64 %ready, [%barrier], %phase;
+@!%ready bra $await_1;
+add.u32 %r24, %smem, %stage;
+add.u32 %r25, %r24, %r22;
+add.u32 %r26, %r24, %r23;
+ld.shared.u8 %sb0, [%r25+10240];
+ld.shared.u8 %sa0, [%r26+10496];
+ld.shared.u8 %sb1, [%r25+10304];
+ld.shared.u8 %sa1, [%r26+10624];
+ld.shared.u8 %sb2, [%r25+10368];
+ld.shared.u8 %sa2, [%r26+10752];
+ld.shared.u8 %sb3, [%r25+10432];
+ld.shared.u8 %sa3, [%r26+10880];
+add.u32 %r27, %r24, %r18;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a0, %a1, %a2, %a3}, [%r27+0];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a4, %a5, %a6, %a7}, [%r27+1024];
+add.u32 %r28, %r24, %r20;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b0, %b1, %b2, %b3}, [%r28+2048];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b4, %b5, %b6, %b7}, [%r28+3072];
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c0, %c1, %c2, %c3}, {%b0, %b1, %b2, %b3}, {%a0, %a1}, {%c0, %c1, %c2, %c3}, %sb0, {0,0}, %sa0, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c4, %c5, %c6, %c7}, {%b0, %b1, %b2, %b3}, {%a4, %a5}, {%c4, %c5, %c6, %c7}, %sb0, {0,0}, %sa0, {0,1};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c8, %c9, %c10, %c11}, {%b4, %b5, %b6, %b7}, {%a0, %a1}, {%c8, %c9, %c10, %c11}, %sb0, {0,1}, %sa0, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c12, %c13, %c14, %c15}, {%b4, %b5, %b6, %b7}, {%a4, %a5}, {%c12, %c13, %c14, %c15}, %sb0, {0,1}, %sa0, {0,1};
+add.u32 %r28, %r24, %r21;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b0, %b1, %b2, %b3}, [%r28+2048];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b4, %b5, %b6, %b7}, [%r28+3072];
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c0, %c1, %c2, %c3}, {%b0, %b1, %b2, %b3}, {%a2, %a3}, {%c0, %c1, %c2, %c3}, %sb1, {0,0}, %sa1, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c4, %c5, %c6, %c7}, {%b0, %b1, %b2, %b3}, {%a6, %a7}, {%c4, %c5, %c6, %c7}, %sb1, {0,0}, %sa1, {0,1};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c8, %c9, %c10, %c11}, {%b4, %b5, %b6, %b7}, {%a2, %a3}, {%c8, %c9, %c10, %c11}, %sb1, {0,1}, %sa1, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c12, %c13, %c14, %c15}, {%b4, %b5, %b6, %b7}, {%a6, %a7}, {%c12, %c13, %c14, %c15}, %sb1, {0,1}, %sa1, {0,1};
+add.u32 %r27, %r24, %r19;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a0, %a1, %a2, %a3}, [%r27+0];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%a4, %a5, %a6, %a7}, [%r27+1024];
+add.u32 %r28, %r24, %r20;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b0, %b1, %b2, %b3}, [%r28+6144];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b4, %b5, %b6, %b7}, [%r28+7168];
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c0, %c1, %c2, %c3}, {%b0, %b1, %b2, %b3}, {%a0, %a1}, {%c0, %c1, %c2, %c3}, %sb2, {0,0}, %sa2, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c4, %c5, %c6, %c7}, {%b0, %b1, %b2, %b3}, {%a4, %a5}, {%c4, %c5, %c6, %c7}, %sb2, {0,0}, %sa2, {0,1};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c8, %c9, %c10, %c11}, {%b4, %b5, %b6, %b7}, {%a0, %a1}, {%c8, %c9, %c10, %c11}, %sb2, {0,1}, %sa2, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c12, %c13, %c14, %c15}, {%b4, %b5, %b6, %b7}, {%a4, %a5}, {%c12, %c13, %c14, %c15}, %sb2, {0,1}, %sa2, {0,1};
+add.u32 %r28, %r24, %r21;
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b0, %b1, %b2, %b3}, [%r28+6144];
+ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%b4, %b5, %b6, %b7}, [%r28+7168];
+// The last four MMAs consume registers only. All lanes have read the stage.
+bar.warp.sync 0xffffffff;
+@%lead mbarrier.arrive.shared::cta.b64 _, [%barrier+64];
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c0, %c1, %c2, %c3}, {%b0, %b1, %b2, %b3}, {%a2, %a3}, {%c0, %c1, %c2, %c3}, %sb3, {0,0}, %sa3, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c4, %c5, %c6, %c7}, {%b0, %b1, %b2, %b3}, {%a6, %a7}, {%c4, %c5, %c6, %c7}, %sb3, {0,0}, %sa3, {0,1};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c8, %c9, %c10, %c11}, {%b4, %b5, %b6, %b7}, {%a2, %a3}, {%c8, %c9, %c10, %c11}, %sb3, {0,1}, %sa3, {0,0};
+mma.sync.aligned.m16n8k32.row.col.kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0 {%c12, %c13, %c14, %c15}, {%b4, %b5, %b6, %b7}, {%a6, %a7}, {%c12, %c13, %c14, %c15}, %sb3, {0,1}, %sa3, {0,1};
+add.u32 %kpos, %kpos, 128;
+add.u32 %stage, %stage, 11264;
+add.u32 %barrier, %barrier, 8;
+setp.eq.u32 %wrapped, %stage, 56320;
+@%wrapped mov.u32 %stage, 0;
+@%wrapped mov.u32 %barrier, %barriers;
+@%wrapped xor.b32 %phase, %phase, 1;
+setp.ge.u32 %done, %kpos, %width;
+@!%done bra $await;
+
+$finish:
+bar.sync 0;
+@!%math ret;
+// Each warp transposes one 32-column strip for a 64-byte TMA store.
+and.b32 %r15, %r14, 7;
+and.b32 %r16, %r14, 16;
+shr.u32 %r16, %r16, 1;
+or.b32 %r15, %r15, %r16;
+and.b32 %r16, %r14, 6;
+shl.b32 %r16, %r16, 3;
+and.b32 %r17, %r14, 8;
+shl.b32 %r17, %r17, 1;
+xor.b32 %r16, %r16, %r17;
+mad.lo.u32 %r15, %r15, 64, %r16;
+mad.lo.u32 %r15, %r13, 1024, %r15;
+add.u32 %r15, %r15, %smem;
+cvt.rn.bf16x2.f32 %h0, %c1, %c0;
+cvt.rn.bf16x2.f32 %h1, %c3, %c2;
+cvt.rn.bf16x2.f32 %h2, %c5, %c4;
+cvt.rn.bf16x2.f32 %h3, %c7, %c6;
+stmatrix.sync.aligned.x4.trans.m8n8.shared.b16 [%r15+0], {%h0, %h1, %h2, %h3};
+xor.b32 %r15, %r15, 32;
+cvt.rn.bf16x2.f32 %h0, %c9, %c8;
+cvt.rn.bf16x2.f32 %h1, %c11, %c10;
+cvt.rn.bf16x2.f32 %h2, %c13, %c12;
+cvt.rn.bf16x2.f32 %h3, %c15, %c14;
+stmatrix.sync.aligned.x4.trans.m8n8.shared.b16 [%r15+0], {%h0, %h1, %h2, %h3};
+fence.proxy.async.shared::cta;
+bar.sync 1, 64;
+@!%init ret;
+add.u32 %r18, %smem, 0;
+add.u32 %r19, %col, 0;
+cp.async.bulk.tensor.2d.global.shared::cta.bulk_group [%map3, {%r19, %row}], [%r18];
+add.u32 %r18, %smem, 1024;
+add.u32 %r19, %col, 32;
+cp.async.bulk.tensor.2d.global.shared::cta.bulk_group [%map3, {%r19, %row}], [%r18];
+cp.async.bulk.commit_group;
+cp.async.bulk.wait_group.read 0;
+ret;
+}
+
+.visible .entry gemlite_pack_mxfp8(
+.param .u64 weights,
+.param .u64 scales,
+.param .u64 tiled_weights,
+.param .u64 tiled_scales,
+.param .u32 N,
+.param .u32 K)
+.reqntid 256
+{
+.reg .b32 %r<40>;
+.reg .b64 %d<12>;
+.reg .pred %p;
+ld.param.u64 %d0, [weights];
+ld.param.u64 %d1, [scales];
+ld.param.u64 %d2, [tiled_weights];
+ld.param.u64 %d3, [tiled_scales];
+ld.param.u32 %r0, [N];
+ld.param.u32 %r1, [K];
+mov.u32 %r2, %tid.x;
+mov.u32 %r3, %ctaid.x;
+mov.u32 %r4, %ctaid.y;
+// One CTA per N64 by K64, or N64 by K32 on the final panel.
+shl.b32 %r5,%r3,6;
+shl.b32 %r7,%r4,6;
+sub.u32 %r8,%r1,%r7;
+min.u32 %r8,%r8,64;
+shr.u32 %r9,%r8,4;
+shl.b32 %r10,%r9,6;
+setp.ge.u32 %p,%r2,%r10;
+@%p ret;
+shr.u32 %r11,%r9,1;
+shr.u32 %r6,%r2,%r11;
+add.u32 %r6,%r6,%r5;
+sub.u32 %r12,%r9,1;
+and.b32 %r13,%r2,%r12;
+mad.lo.u32 %r14,%r13,16,%r7;
+mad.lo.u32 %r14,%r6,%r1,%r14;
+cvt.u64.u32 %d4,%r14;
+add.u64 %d4,%d4,%d0;
+ld.global.v4.b32 {%r21,%r22,%r23,%r24}, [%d4];
+mul.lo.u32 %r15,%r7,%r0;
+mad.lo.u32 %r15,%r5,%r8,%r15;
+add.u32 %r16,%r11,1;
+shr.u32 %r17,%r2,%r16;
+and.b32 %r17,%r17,%r12;
+xor.b32 %r17,%r2,%r17;
+mad.lo.u32 %r15,%r17,16,%r15;
+cvt.u64.u32 %d5,%r15;
+add.u64 %d5,%d5,%d2;
+st.global.v4.b32 [%d5], {%r21,%r22,%r23,%r24};
+shr.u32 %r10,%r10,1;
+setp.ge.u32 %p,%r2,%r10;
+@%p ret;
+// Row-major [N,K/32] -> [K/32,N/64,8,4,2].
+and.b32 %r18,%r2,63;
+add.u32 %r19,%r5,%r18;
+shr.u32 %r20,%r2,6;
+mad.lo.u32 %r20,%r4,2,%r20;
+shr.u32 %r21,%r1,5;
+mad.lo.u32 %r22,%r19,%r21,%r20;
+cvt.u64.u32 %d6,%r22;
+add.u64 %d6,%d6,%d1;
+ld.global.u8 %r23,[%d6];
+and.b32 %r24,%r18,7;
+bfe.u32 %r25,%r18,3,2;
+shr.u32 %r26,%r18,5;
+mad.lo.u32 %r26,%r25,2,%r26;
+mad.lo.u32 %r26,%r24,8,%r26;
+add.u32 %r26,%r26,%r5;
+mad.lo.u32 %r26,%r20,%r0,%r26;
+cvt.u64.u32 %d7,%r26;
+add.u64 %d7,%d7,%d3;
+st.global.u8 [%d7],%r23;
+ret;
+}

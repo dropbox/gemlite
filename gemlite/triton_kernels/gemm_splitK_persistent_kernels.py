@@ -11,10 +11,10 @@ from .utils import *
 
 KEYS          = ['M_CLOSEST', 'N', 'K', 'group_size', 'elements_per_sample', 'type_id', 'a_sizeof', 'b_sizeof'] 
 MATMUL_TYPE   = "GEMM_SPLITK"
-NATIVE_ATOMIC = gpu_supports_bfloat16_atomicadd()
 
 def kernel_config_pruner(configs, nargs, **kwargs):
-    from ..core import GEMLITE_TRITON_CONFIG_CACHE
+    from ..core import _triton_config
+    cache = _triton_config(nargs["a_ptr"].device)
 
     m = nargs['M'] 
     n = nargs['N'] 
@@ -26,10 +26,10 @@ def kernel_config_pruner(configs, nargs, **kwargs):
     b_sizeof = nargs['b_sizeof']
 
     #Check cache
-    if(MATMUL_TYPE in GEMLITE_TRITON_CONFIG_CACHE):
+    if(MATMUL_TYPE in cache):
         signature = str(tuple([get_closest_m(m), n, k, g, e, t]))
-        if(signature in GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE]):
-            config     = copy.deepcopy(GEMLITE_TRITON_CONFIG_CACHE[MATMUL_TYPE][signature])
+        if(signature in cache[MATMUL_TYPE]):
+            config     = copy.deepcopy(cache[MATMUL_TYPE][signature])
             num_stages = config.pop('num_stages')
             num_warps  = config.pop('num_warps')
             num_ctas   = config.pop('num_ctas', 1)
@@ -49,7 +49,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
 
             return
 
-    gpu_shared_memory = get_gpu_shared_memory() 
+    gpu_shared_memory = get_gpu_shared_memory(nargs["a_ptr"].device.index)
     used = set()
     for config in configs:
         group_size_m = config.kwargs['GROUP_SIZE_M']
@@ -131,7 +131,7 @@ def kernel_config_pruner(configs, nargs, **kwargs):
 
 #These autotunes are optimized for batch-size 1 to 64 (!)
 def get_max_autotune_config_nvidia():
-    stages  = [1, 2, 4, 5] if gpu_has_more_shared_memory() else [1, 2, 4]
+    stages = [1, 2, 4, 5]  # The pruner checks shared memory on the input device.
     configs = []
     for A in [0, 2]:
         for w in [4, 8]:
@@ -446,10 +446,10 @@ def gemm_splitK_persistent_forward(x: Tensor, W_q: Tensor, scales: Tensor, zeros
 
     M_CLOSEST = get_closest_m(M)
 
-    native_atomic = (output_dtype in [DType.FP16.value, DType.FP32.value]) or NATIVE_ATOMIC
+    native_atomic = (output_dtype in [DType.FP16.value, DType.FP32.value]) or gpu_supports_bfloat16_atomicadd(W_q.device)
     output = torch.empty((M, N), device=W_q.device, dtype=DTYPE_TO_TORCH[output_dtype] if native_atomic else torch.float32)
     
-    NUM_SMS =  torch.cuda.get_device_properties("cuda").multi_processor_count
+    NUM_SMS =  get_num_SMs(W_q.device)
     grid = lambda META: (min(NUM_SMS, triton.cdiv(M, META['BLOCK_SIZE_M']) * triton.cdiv(N, META['BLOCK_SIZE_N'])), META['SPLIT_K']) #V1
     #grid = lambda META: (min(triton.cdiv(NUM_SMS, META['SPLIT_K']), triton.cdiv(M, META['BLOCK_SIZE_M']) * triton.cdiv(N, META['BLOCK_SIZE_N'])), META['SPLIT_K']) #V2
 

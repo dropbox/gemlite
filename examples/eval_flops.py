@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 # For blackwell, you need to export ptxas: TRITON_PTXAS_BLACKWELL_PATH=/usr/local/cuda-13.0/bin/ptxas 
 import torch
 import time, gc

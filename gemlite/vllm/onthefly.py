@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 """On-the-fly gemlite quantization: quantize fp16/bf16 checkpoints at load
 time. Mirrors hqq.utils.vllm.set_vllm_onthefly_hqq_quant()."""
 
@@ -23,6 +24,7 @@ import vllm.model_executor.layers.linear as _vllm_linear
 from .common import (
     GemliteLinearMethod, is_layer_skipped, load_cache, resolve_processor,
 )
+from .schemes import _attach
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +131,7 @@ class GemliteOnTheFlyMethod(GemliteLinearMethod):
             gl = processor.from_linear(tmp)
 
         del layer.weight
-        self._finalize(layer, gl)
+        _attach(layer, gl, ())
 
 
 def set_onthefly_quant(weight_bits=4, group_size=None,

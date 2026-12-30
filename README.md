@@ -53,16 +53,26 @@ Extensive performance results across different bitwidths, batch sizes, and devic
 
 ## Installation
 
+Use your preferred PyTorch environment. On Linux, source installs build both the Triton and native PTX backends by default (`GEMLITE_BUILD_BACKENDS=triton,ptx`), compiling `libgemlite_ptx.so` with `make`, a C++17 compiler, the NVIDIA driver library (`libcuda`), and CUDA headers (from `CUDA_HOME` or `nvidia-cuda-runtime` via pip). If the PTX backend cannot be built (for example, missing compiler, `make`, CUDA headers, or `libcuda`), installation prints a warning and continues with the Triton backend only. The PTX backend is currently Linux-only, so non-Linux platforms default to `triton`.
+
 ### Latest (Recommended)
 
 ```bash
-pip install git+https://github.com/dropbox/gemlite/
+pip install git+https://github.com/dropbox/gemlite.git@gemlite_ptx
 ```
 
 ### Latest Stable Version
 
 ```bash
 pip install gemlite
+```
+
+### Selecting Backends (`GEMLITE_BUILD_BACKENDS`)
+
+Pass a comma-separated list of backends (`triton`, `ptx`) via `GEMLITE_BUILD_BACKENDS`. For example, to install the Triton backend only and skip building the PTX library:
+
+```bash
+GEMLITE_BUILD_BACKENDS=triton pip install git+https://github.com/dropbox/gemlite.git@gemlite_ptx
 ```
 
 ## Usage
@@ -202,6 +212,12 @@ The dynamic MX/NV `from_linear` helpers pad weights at conversion time and
 keep the original input width. Prepacked weights must already be aligned.
 Omit `meta_scale` to compute the NVFP4 multiplier from the activated values. These are low-level quantization functions. The caller chooses whether
 to fuse the activation.
+
+### Native PTX backend (experimental)
+
+GemLite bundles [SM120 NVFP4, MXFP4, MXFP8 and FP8 kernels and manifests](gemlite/ptx/README.md) for [supported SM120a devices](gemlite/ptx/kernels/sm_120a/manifest.json). The RTX PRO 6000 family shares tuning measurements from the Server Edition on Linux driver 580.95.05. Other devices tune on demand. The driver version is informational. Linux wheels include the driver library. Source installs build it automatically. The GemLite frontend uses it for NVFP4, MXFP4, MXFP8 and dynamic A8W8 FP8 activation quantization and GEMM. Call `gemlite.set_backend("ptx")` before creating or packing the layers. PTX layers own their packed weights and scales. Switching to a different layout requires repacking from the original weights or loading a matching checkpoint. Triton remains the default. The standalone CUDA Driver API benchmark runs the same GEMM with prequantized inputs.
+
+PTX measures GPU latency on the first use of an uncached shape. Choose `gemlite.set_autotune("fast")` (default), `"max"` or `None` after selecting the PTX backend. Warm up shapes before CUDA graph capture. See [PTX autotuning](gemlite/ptx/README.md#autotuning) for exact cache keys and timing reports.
 
 ### Config Caching
 

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# Author: Dr. Hicham Badri
 import torch 
 
 def check_valid(x, W, quant_linear, tol=1e-3):
