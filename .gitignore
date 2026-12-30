@@ -12,8 +12,3 @@ __pycache__
 *.whl
 *.tar.gz
 *.zip
-
-# native PTX shared library & standalone C++ helpers
-gemlite/ptx/libgemlite_ptx.so
-gemlite/ptx/helper/bench_nvfp4
-gemlite/ptx/helper/bench_lookup
