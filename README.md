@@ -58,7 +58,7 @@ Use your preferred PyTorch environment. On Linux, source installs build both the
 ### Latest (Recommended)
 
 ```bash
-pip install git+https://github.com/dropbox/gemlite/
+pip install git+https://github.com/dropbox/gemlite.git@gemlite_ptx
 ```
 
 ### Latest Stable Version
@@ -72,7 +72,7 @@ pip install gemlite
 Pass a comma-separated list of backends (`triton`, `ptx`) via `GEMLITE_BUILD_BACKENDS`. For example, to install the Triton backend only and skip building the PTX library:
 
 ```bash
-GEMLITE_BUILD_BACKENDS=triton pip install git+https://github.com/dropbox/gemlite/
+GEMLITE_BUILD_BACKENDS=triton pip install git+https://github.com/dropbox/gemlite.git@gemlite_ptx
 ```
 
 ## Usage
