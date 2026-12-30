@@ -32,7 +32,7 @@ Primary results measured on a single **NVIDIA RTX PRO 6000 Blackwell Server Edit
 - **Lower memory footprint / more KV cache for free:** `GEMLITE_PTX` cuts Gemma 4 31B DFlash CUDA-graph overhead by **4.4×** (`1.24–1.25 GiB` vs. `5.42–5.45 GiB` for FlashInfer, freeing `~4.2 GiB` of VRAM) — expanding FP8 KV capacity by **+22.5%** on NVFP4 (`238.8K` vs. `195.0K` tokens) and **+32.6%** on FP8 block (`181.2K` vs. `136.7K` tokens), keeping high-concurrency batches out of wave serialization.
 - **Out-of-the-box multi-GPU `sm_120a` portability (zero PTX edits):**
   - **GeForce RTX 5090 (170 SMs, `1,792 GB/s`):** **70/80 GEMM wins** (up to **1,432.4 TFLOP/s** `16K³` MXFP4 and **1,668.1 GB/s / 93.1% peak BW** at `M = 1`) and **38/39 FlashInfer + 39/39 Triton attention wins** (up to **2.90×** vs. FlashInfer on FP8 `head_dim = 512` prefill and **1,665.8 GB/s / 93.0% peak BW** decode).
-  - **RTX PRO 4000 Blackwell (70 SMs, `672 GB/s`):** **71/80 GEMM wins** (up to **1.58×** NVFP4 and **2.08×** MXFP4 at `16K³`, **615.9 GB/s / 91.6% peak BW** at `M = 1`) and **38/39 FlashInfer + 39/39 Triton attention wins** (up to **3.17×** vs. FlashInfer on FP8 `head_dim = 512` prefill and **615.9 GB/s / 91.6% peak BW** decode).
+  - **RTX PRO 4000 Blackwell (70 SMs, `672 GB/s`):** **71/80 GEMM wins** (up to **1.58×** NVFP4 vs. CUTLASS and **2.08×** MXFP4 vs. FlashInfer cuDNN at `16K³`, **615.9 GB/s / 91.6% peak BW** at `M = 1`) and **38/39 FlashInfer + 39/39 Triton attention wins** (up to **3.17×** vs. FlashInfer on FP8 `head_dim = 512` prefill and **615.9 GB/s / 91.6% peak BW** decode).
 
 ## Kernel cards
 
@@ -552,6 +552,8 @@ Measured on a single **NVIDIA GeForce RTX 5090** (32 GB, 170 SMs, `1,792.1 GB/s`
 
 Both backends used the same prequantized inputs in stacked CUDA graphs with distinct buffers per layer and a 4× L2 cache eviction sweep before each timed replay. Each cell shows **reference time / GemLite PTX time** for the manifest-selected PTX kernel (`autotune=None`, **zero PTX modifications**; **70/80 wins**, max relative error `0.00032`). **Bold** marks ratios of 1.00× or higher at the displayed precision; `—` marks `(K×N, M)` combinations not included in the 16-shape single-GPU validation subset.
 
+> **Note on references:** NVFP4 and MXFP8 compare against FlashInfer CUTLASS, FP8 channel against vLLM CUTLASS, and FP8 block against the faster of vLLM / FlashInfer CUTLASS. MXFP4 compares against **FlashInfer cuDNN** because the standalone CUTLASS C++ MXFP4 binary was only built on the RTX PRO 6000 host.
+
 <details>
 <summary>A4W4 NVFP4 · FlashInfer CUTLASS</summary>
 
@@ -623,25 +625,29 @@ For 1 × 16,384 × 16,384, effective bandwidth counts one read of the packed wei
 
 The NVIDIA GeForce RTX 5090 has a theoretical memory bandwidth of **1,792.1 GB/s**.
 
-| Format | GemLite PTX (GB/s) | GemLite % of peak | Reference (GB/s) | Reference % of peak |
+| Format | GemLite PTX (GB/s) | GemLite % of peak | CUTLASS / cuDNN (GB/s) | CUTLASS / cuDNN % of peak |
 | --- | ---: | ---: | ---: | ---: |
 | NVFP4 | **1,630.1** | **91.0%** | 1,620.7 | 90.4% |
-| MXFP4 | **1,622.6** | **90.5%** | 1,247.9 | 69.6% |
+| MXFP4\* | **1,622.6** | **90.5%** | 1,247.9 | 69.6% |
 | MXFP8 | **1,661.2** | **92.7%** | 1,655.4 | 92.4% |
 | FP8 block | **1,662.2** | **92.8%** | 1,635.6 | 91.3% |
 | FP8 channel | **1,668.1** | **93.1%** | 1,617.9 | 90.3% |
+
+_\*MXFP4 uses FlashInfer cuDNN as reference here; all other formats use CUTLASS (FlashInfer / vLLM)._
 
 #### Compute throughput at M = K = N = 16,384
 
 Throughput counts 2 × M × K × N operations (median per-layer CUDA-graph replay time). Clock-adjusted % of peak is omitted here because sustained under-load SM clocks were only logged on RTX PRO 6000 (`2,212.0 MHz`).
 
-| Format | Reference | GemLite PTX (TFLOP/s) | Reference (TFLOP/s) | Speedup |
-| --- | --- | ---: | ---: | ---: |
-| NVFP4 | FlashInfer CUTLASS | **1,347.3** | 1,160.1 | **1.16×** |
-| MXFP4 | FlashInfer cuDNN | **1,432.4** | 632.6 | **2.26×** |
-| MXFP8 | FlashInfer CUTLASS | **629.7** | 510.3 | **1.23×** |
-| FP8 block | vLLM / FlashInfer CUTLASS | **448.5** | 445.9 | **1.01×** |
-| FP8 channel | vLLM CUTLASS | **468.5** | 430.5 | **1.09×** |
+| Format | GemLite PTX (TFLOP/s) | CUTLASS / cuDNN (TFLOP/s) | Speedup |
+| --- | ---: | ---: | ---: |
+| NVFP4 | **1,347.3** | 1,160.1 | **1.16×** |
+| MXFP4\* | **1,432.4** | 632.6 | **2.26×** |
+| MXFP8 | **629.7** | 510.3 | **1.23×** |
+| FP8 block | **448.5** | 445.9 | **1.01×** |
+| FP8 channel | **468.5** | 430.5 | **1.09×** |
+
+_\*MXFP4 uses FlashInfer cuDNN as reference here; all other formats use CUTLASS (FlashInfer / vLLM)._
 
 ### Attention benchmarks
 
@@ -801,6 +807,8 @@ Measured on a single **NVIDIA RTX PRO 4000 Blackwell** (24 GB, 70 SMs, `672.0 GB
 
 Both backends used the same prequantized inputs in stacked CUDA graphs with distinct buffers per layer and a 4× L2 cache eviction sweep before each timed replay. Each cell shows **reference time / GemLite PTX time** for the manifest-selected PTX kernel (`autotune=None`, **zero PTX modifications**; **71/80 wins**, max relative error `0.00027`). **Bold** marks ratios of 1.00× or higher at the displayed precision; `—` marks `(K×N, M)` combinations not included in the 16-shape single-GPU validation subset.
 
+> **Note on references:** NVFP4 and MXFP8 compare against FlashInfer CUTLASS, FP8 channel against vLLM CUTLASS, and FP8 block against the faster of vLLM / FlashInfer CUTLASS. MXFP4 compares against **FlashInfer cuDNN** because the standalone CUTLASS C++ MXFP4 binary was only built on the RTX PRO 6000 host.
+
 <details>
 <summary>A4W4 NVFP4 · FlashInfer CUTLASS</summary>
 
@@ -872,25 +880,29 @@ For 1 × 16,384 × 16,384, effective bandwidth counts one read of the packed wei
 
 The NVIDIA RTX PRO 4000 Blackwell has a theoretical memory bandwidth of **672.0 GB/s**.
 
-| Format | GemLite PTX (GB/s) | GemLite % of peak | Reference (GB/s) | Reference % of peak |
+| Format | GemLite PTX (GB/s) | GemLite % of peak | CUTLASS / cuDNN (GB/s) | CUTLASS / cuDNN % of peak |
 | --- | ---: | ---: | ---: | ---: |
 | NVFP4 | **611.2** | **90.9%** | 589.7 | 87.8% |
-| MXFP4 | **611.0** | **90.9%** | 412.3 | 61.3% |
+| MXFP4\* | **611.0** | **90.9%** | 412.3 | 61.3% |
 | MXFP8 | **614.8** | **91.5%** | 591.4 | 88.0% |
 | FP8 block | **607.0** | **90.3%** | 597.7 | 88.9% |
 | FP8 channel | **615.9** | **91.6%** | 593.8 | 88.4% |
+
+_\*MXFP4 uses FlashInfer cuDNN as reference here; all other formats use CUTLASS (FlashInfer / vLLM)._
 
 #### Compute throughput at M = K = N = 16,384
 
 Throughput counts 2 × M × K × N operations (median per-layer CUDA-graph replay time). Clock-adjusted % of peak is omitted here because sustained under-load SM clocks were only logged on RTX PRO 6000 (`2,212.0 MHz`).
 
-| Format | Reference | GemLite PTX (TFLOP/s) | Reference (TFLOP/s) | Speedup |
-| --- | --- | ---: | ---: | ---: |
-| NVFP4 | FlashInfer CUTLASS | **438.9** | 278.1 | **1.58×** |
-| MXFP4 | FlashInfer cuDNN | **406.5** | 195.5 | **2.08×** |
-| MXFP8 | FlashInfer CUTLASS | **201.5** | 131.2 | **1.54×** |
-| FP8 block | vLLM / FlashInfer CUTLASS | 193.1 | **196.7** | 0.98× |
-| FP8 channel | vLLM CUTLASS | **211.0** | 135.8 | **1.55×** |
+| Format | GemLite PTX (TFLOP/s) | CUTLASS / cuDNN (TFLOP/s) | Speedup |
+| --- | ---: | ---: | ---: |
+| NVFP4 | **438.9** | 278.1 | **1.58×** |
+| MXFP4\* | **406.5** | 195.5 | **2.08×** |
+| MXFP8 | **201.5** | 131.2 | **1.54×** |
+| FP8 block | 193.1 | **196.7** | 0.98× |
+| FP8 channel | **211.0** | 135.8 | **1.55×** |
+
+_\*MXFP4 uses FlashInfer cuDNN as reference here; all other formats use CUTLASS (FlashInfer / vLLM)._
 
 ### Attention benchmarks
 
