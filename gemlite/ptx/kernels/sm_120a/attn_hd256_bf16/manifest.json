@@ -3286,6 +3286,2768 @@
           "splits": 1
         }
       }
+    },
+    {
+      "device": [
+        "NVIDIA GeForce RTX 5090",
+        "NVIDIA GeForce RTX 5090 D",
+        "NVIDIA GeForce RTX 5090 D v2"
+      ],
+      "measured_on": "NVIDIA GeForce RTX 5090",
+      "driver": "595.112.13",
+      "sm_count": 170,
+      "mode": "max",
+      "shapes": {
+        "16x16x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "16x16x2048x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "16x16x4096x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "16x16x8192x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "16x1x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x1024x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x1x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x16384x32x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "16x1x16384x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x32768x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x32768x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c2"
+        },
+        "16x1x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x1x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x4096x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x4x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x4x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x4x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x4x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x8x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "16x8x2048x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "16x8x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "16x8x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "1x1024x1024x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x1024x1024x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x1024x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x1024x1024x32x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x1024x1024x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x1024x16384x16x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x16384x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x1024x16384x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x16384x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x16384x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x2048x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x32768x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x4096x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x1024x4096x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x1024x4096x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x4096x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x4096x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x8192x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x1024x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x16384x1024x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x16384x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x16384x1024x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x1024x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x16384x16x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x16384x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x16384x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x16384x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x16384x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x2048x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x32768x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "1x16x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "1x16x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "1x16x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 16,
+          "reduce": "c2"
+        },
+        "1x16x1024x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 16,
+          "reduce": "c2"
+        },
+        "1x16x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "1x16x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "1x16x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "1x16x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 40,
+          "reduce": "c2"
+        },
+        "1x16x16384x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 14,
+          "reduce": "c1"
+        },
+        "1x16x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "1x16x32768x32x16x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x16x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "1x16x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "1x16x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "1x16x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 19,
+          "reduce": "c1"
+        },
+        "1x16x4096x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 16,
+          "reduce": "c2"
+        },
+        "1x16x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "1x1x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 16,
+          "reduce": "c2"
+        },
+        "1x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x1024x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 16,
+          "reduce": "c2"
+        },
+        "1x1x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c2"
+        },
+        "1x1x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 6,
+          "reduce": "c1"
+        },
+        "1x1x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 8,
+          "reduce": "c2"
+        },
+        "1x1x16384x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 16,
+          "reduce": "c2"
+        },
+        "1x1x16384x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 8,
+          "reduce": "c2"
+        },
+        "1x1x32768x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 6,
+          "reduce": "c1"
+        },
+        "1x1x32768x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 16,
+          "reduce": "c2"
+        },
+        "1x1x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 8,
+          "reduce": "c2"
+        },
+        "1x1x32768x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 16,
+          "reduce": "c2"
+        },
+        "1x1x32768x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 16,
+          "reduce": "c2"
+        },
+        "1x1x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 16,
+          "reduce": "c2"
+        },
+        "1x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 8,
+          "reduce": "c2"
+        },
+        "1x1x4096x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c2"
+        },
+        "1x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "1x1x65536x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x256x1024x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x1024x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x1024x32x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x1024x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x16384x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x16384x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x16384x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x16384x32x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x16384x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x2048x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x32768x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x4096x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x4096x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x4096x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x4096x32x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x4096x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x8192x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x1024x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x1024x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x1024x32x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x1024x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x16384x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x16384x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x16384x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x16384x32x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x16384x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x2048x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x32768x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x4096x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x4096x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4096x4096x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x4096x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x4096x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x8192x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x4x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "1x4x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 6,
+          "reduce": "c2"
+        },
+        "1x4x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "1x4x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "1x4x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "1x4x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 5,
+          "reduce": "c2"
+        },
+        "1x64x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x64x16384x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x64x2048x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x64x32768x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x64x4096x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x64x8192x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x8192x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x8192x16384x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x8192x2048x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x8192x32768x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x8192x8192x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x8x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "1x8x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 6,
+          "reduce": "c2"
+        },
+        "1x8x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "1x8x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 32,
+          "reduce": "c2"
+        },
+        "1x8x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "1x8x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 6,
+          "reduce": "c1"
+        },
+        "1x8x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 11,
+          "reduce": "c1"
+        },
+        "1x8x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "1x8x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 32,
+          "reduce": "c2"
+        },
+        "1x8x16384x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "1x8x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "1x8x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "1x8x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "1x8x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 10,
+          "reduce": "c1"
+        },
+        "1x8x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c2"
+        },
+        "1x8x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 32,
+          "reduce": "c2"
+        },
+        "1x8x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "1x8x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "2x16x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x16x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x16x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x16x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x16x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x16x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x65536x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x4x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x4x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x4x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x4x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x4x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x4x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x8x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x8x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x8x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x8x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x8x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x8x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "32x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "32x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "32x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "32x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x16x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x16x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x16x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x16x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "4x16x1024x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "4x16x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x16x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 14,
+          "reduce": "c1"
+        },
+        "4x16x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x16x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 10,
+          "reduce": "c1"
+        },
+        "4x16x16384x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "4x16x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x16x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x16x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x16x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "4x16x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x16x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 10,
+          "reduce": "c1"
+        },
+        "4x16x4096x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "4x16x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x1x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "4x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x1024x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "4x1x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "4x1x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 6,
+          "reduce": "c1"
+        },
+        "4x1x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 3,
+          "reduce": "c2"
+        },
+        "4x1x16384x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 6,
+          "reduce": "c1"
+        },
+        "4x1x16384x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "4x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x1x32768x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "4x1x32768x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "4x1x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c2"
+        },
+        "4x1x32768x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "4x1x32768x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "4x1x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "4x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x1x4096x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "4x1x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x1x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x4x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x4x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "4x4x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x4x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "4x4x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x4x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x8x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "4x8x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x8x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "4x8x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x8x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 8,
+          "reduce": "c2"
+        },
+        "4x8x16384x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x8x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "4x8x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "4x8x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x16x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x16x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x16x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x16x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "8x16x1024x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "8x16x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x16x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "8x16x16384x32x16x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x16x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "8x16x16384x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "8x16x2048x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x16x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x16x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x16x4096x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x16x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "8x16x4096x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "8x16x8192x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x1x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x1024x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "8x1x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x16384x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x16384x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x32768x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "8x1x32768x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "8x1x32768x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "8x1x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x4096x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x4x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x4x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x4x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x4x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x4x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x8x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x8x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x8x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x8x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "8x8x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x8x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x8x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "8x8x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x8x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "8x8x16384x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x8x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x8x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x8x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "8x8x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x8x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "8x8x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x8x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        }
+      }
+    },
+    {
+      "device": [
+        "NVIDIA RTX PRO 4000 Blackwell",
+        "NVIDIA RTX PRO 4000 Blackwell SFF Edition"
+      ],
+      "measured_on": "NVIDIA RTX PRO 4000 Blackwell",
+      "driver": "595.112.07",
+      "sm_count": 70,
+      "mode": "max",
+      "shapes": {
+        "16x16x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "16x16x2048x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "16x16x4096x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "16x1x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x1x1024x32x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x1x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x1x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x16384x32x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x1x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x4096x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x1x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x4x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x4x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x4x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "16x8x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x8x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "16x8x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "1x1024x1024x16x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x1024x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x1024x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x1024x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x1024x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x16384x16x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x16384x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x16384x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x16384x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x16384x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x2048x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x32768x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x4096x16x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x4096x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x4096x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x4096x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x4096x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x1024x8192x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x1024x16x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x1024x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x1024x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x1024x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x1024x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x16384x16x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x16384x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x16384x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x16384x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x16384x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x2048x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16384x32768x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x16x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x16x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x16x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x16x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x16x1024x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 6,
+          "reduce": "c1"
+        },
+        "1x16x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 3,
+          "reduce": "c2"
+        },
+        "1x16x16384x28x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "1x16x16384x32x16x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x16x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 17,
+          "reduce": "c1"
+        },
+        "1x16x16384x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 6,
+          "reduce": "c1"
+        },
+        "1x16x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x16x32768x32x16x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "1x16x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x16x4096x28x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "1x16x4096x32x16x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x16x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 16,
+          "reduce": "c1"
+        },
+        "1x16x4096x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "1x16x8192x32x16x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x1x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x1x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x1x1024x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x1x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x1x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "1x1x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x1x16384x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 6,
+          "reduce": "c2"
+        },
+        "1x1x16384x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 6,
+          "reduce": "c1"
+        },
+        "1x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x1x32768x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c2"
+        },
+        "1x1x32768x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c2"
+        },
+        "1x1x32768x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 8,
+          "reduce": "c1"
+        },
+        "1x1x32768x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 5,
+          "reduce": "c2"
+        },
+        "1x1x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x1x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "1x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x1x4096x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c2"
+        },
+        "1x1x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "1x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x1x65536x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c2"
+        },
+        "1x1x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 6,
+          "reduce": "c1"
+        },
+        "1x256x1024x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x1024x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x1024x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x1024x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x1024x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x16384x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x16384x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x16384x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x16384x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x16384x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x2048x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x32768x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x4096x16x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x256x4096x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x4096x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x4096x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x4096x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x256x8192x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x1024x16x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x1024x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x1024x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x1024x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x1024x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x16384x16x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x16384x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x16384x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x16384x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x16384x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x2048x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x32768x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x4096x16x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x4096x28x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x4096x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x4096x32x4x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x4096x32x8x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4096x8192x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x4x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x4x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x4x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x4x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x4x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x4x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x64x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x64x16384x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x64x2048x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x64x32768x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x64x4096x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x64x8192x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "1x8192x1024x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x8192x16384x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x8192x2048x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x8192x32768x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x8192x8192x32x16x1": {
+          "kernel": "attn_prefill_m128n32_w8.ptx",
+          "splits": 1
+        },
+        "1x8x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x8x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c2"
+        },
+        "1x8x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x8x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 11,
+          "reduce": "c1"
+        },
+        "1x8x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "1x8x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x8x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 7,
+          "reduce": "c2"
+        },
+        "1x8x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x8x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 11,
+          "reduce": "c1"
+        },
+        "1x8x16384x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 6,
+          "reduce": "c2"
+        },
+        "1x8x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x8x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x8x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "1x8x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 5,
+          "reduce": "c2"
+        },
+        "1x8x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "1x8x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 10,
+          "reduce": "c1"
+        },
+        "1x8x4096x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "1x8x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x16x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "2x16x16384x32x16x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "2x16x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "2x16x32768x32x16x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "2x16x4096x32x16x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "2x16x8192x32x16x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "2x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "2x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "2x1x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "2x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x1x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "2x4x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x4x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "2x4x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "2x4x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "2x4x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "2x4x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "2x8x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "2x8x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x8x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "2x8x32768x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x8x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "2x8x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "32x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "32x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "32x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x16x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x16x1024x28x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "4x16x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "4x16x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "4x16x1024x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "4x16x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x16x16384x28x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "4x16x16384x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "4x16x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "4x16x16384x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "4x16x2048x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "4x16x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x16x4096x28x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "4x16x4096x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "4x16x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "4x16x4096x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "4x16x8192x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "4x1x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x1x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x1x1024x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c2"
+        },
+        "4x1x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x16384x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "4x1x16384x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x1x32768x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "4x1x32768x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "4x1x32768x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x1x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x1x4096x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x1x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x4x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x4x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x4x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x4x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x4x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x8x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x8x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 4,
+          "reduce": "c1"
+        },
+        "4x8x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x8x16384x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 11,
+          "reduce": "c2"
+        },
+        "4x8x16384x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "4x8x16384x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "4x8x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x8x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x8x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "4x8x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "4x8x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "4x8x4096x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "4x8x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x16x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x16x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x16x1024x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x16x1024x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "8x16x1024x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x16x16384x28x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "8x16x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "8x16x16384x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x16x2048x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x16x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x16x4096x28x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 5,
+          "reduce": "c1"
+        },
+        "8x16x4096x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x16x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "8x16x4096x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x16x8192x32x16x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x1x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x1024x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x1024x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x16384x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x16384x32x8x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x32768x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x32768x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x4096x32x4x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x4096x32x8x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x1x512x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x1x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x4x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x4x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x4x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x4x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x8x1024x16x16x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 1
+        },
+        "8x8x1024x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 3,
+          "reduce": "c1"
+        },
+        "8x8x1024x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x8x1024x32x4x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x8x1024x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x8x16384x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 10,
+          "reduce": "c1"
+        },
+        "8x8x16384x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "8x8x16384x32x8x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x8x2048x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x8x4096x16x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x8x4096x28x4x1": {
+          "kernel": "attn_decode_gqa8_w2.ptx",
+          "splits": 6,
+          "reduce": "c1"
+        },
+        "8x8x4096x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        },
+        "8x8x4096x32x4x1": {
+          "kernel": "attn_verify_m64n32_w4.ptx",
+          "splits": 2,
+          "reduce": "c1"
+        },
+        "8x8x4096x32x8x1": {
+          "kernel": "attn_prefill_m64n32_w4.ptx",
+          "splits": 1
+        },
+        "8x8x8192x32x16x1": {
+          "kernel": "attn_decode_gqa8_w4.ptx",
+          "splits": 1
+        }
+      }
     }
   ]
 }
