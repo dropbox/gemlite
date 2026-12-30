@@ -4,6 +4,10 @@ Hand-tuned native PTX kernels for NVIDIA Blackwell (`sm_120a`) — quantized den
 
 [Tested GPUs & setup](#tested-gpus-and-setup) · [Highlights](#highlights) · [Kernel cards](#kernel-cards) · [Supported GPUs](manifest.json) · [RTX PRO 6000](#rtx-pro-6000-blackwell--raw-benchmarks) · [RTX 5090](#geforce-rtx-5090--raw-benchmarks) · [RTX PRO 4000](#rtx-pro-4000-blackwell--raw-benchmarks) · [vLLM benchmarks](#vllm-benchmarks-rtx-pro-6000-blackwell) · [vLLM commands](#reproduce-the-vllm-runs)
 
+![Quantized Dense GEMMs on RTX PRO 6000 Blackwell (sm_120a): GemLite PTX vs. CUTLASS](https://github.com/user-attachments/assets/ff40b06a-e559-4776-88a7-f53ca902e064)
+
+![Paged Attention on RTX PRO 6000 Blackwell (sm_120a): GemLite PTX vs. FlashInfer & Triton](https://github.com/user-attachments/assets/5cc3b9a1-53a0-472b-862b-225d254ab1b1)
+
 ## Tested GPUs and setup
 
 All PTX kernels in this directory were **developed and hand-tuned on the NVIDIA RTX PRO 6000 Blackwell Server Edition** (Driver `580.95.05`, CUDA `13.0`). They were also validated out-of-the-box — **without any PTX modification** — on the **NVIDIA GeForce RTX 5090** (Driver `595.112.13`, CUDA `13.2`) and **NVIDIA RTX PRO 4000 Blackwell** (Driver `595.112.07`, CUDA `13.2`), with per-GPU `max`-autotuned dispatch profiles merged into every shared `manifest.json`. While the unmodified kernels already outperform CUTLASS, FlashInfer, and Triton across the vast majority of shapes on all three GPUs, target-specific fine-grained PTX optimizations could improve GeForce RTX 5090 and RTX PRO 4000 performance even further.
