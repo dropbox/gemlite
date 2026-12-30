@@ -63,7 +63,7 @@ Both backends used the same prequantized inputs in 16-layer CUDA graphs with dis
 
 Each cell shows **CUTLASS time / GemLite PTX time**, averaged geometrically across two GPUs. We used median replay times for the manifest-selected PTX kernel and the fastest CUTLASS finalist on each GPU. **Bold** marks ratios of 1.00× or higher at the displayed precision.
 
-Rows show the projection and K × N. Columns show M, the number of input rows. Glimmer runs a fused QKV projection in vLLM. The isolated K or V row measures a single projection, and the Q shape also matches Glimmer’s output gate.
+Rows show the projection and K × N. Columns show M, the number of input rows. Glimmer runs a fused QKV projection in vLLM. The unfused K or V row (`6656×256`, `H_kv = 2, head_dim = 128`) measures a single narrow K/V projection, and the Q shape also matches Glimmer’s output gate.
 
 <details>
 <summary>A4W4 NVFP4 · FlashInfer CUTLASS</summary>
@@ -72,7 +72,7 @@ Rows show the projection and K × N. Columns show M, the number of input rows. G
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Glimmer QKV | 6656×4608 | **1.35×** | **1.28×** | **1.15×** | **1.14×** | **1.14×** | **1.15×** | **1.10×** | **1.11×** |
 | Glimmer Q / output gate | 6656×4096 | **1.40×** | **1.33×** | **1.19×** | **1.18×** | **1.18×** | **1.19×** | **1.12×** | **1.12×** |
-| Glimmer K or V (isolated) | 6656×256 | **2.28×** | **2.27×** | **2.28×** | **2.23×** | **2.19×** | **2.18×** | **2.19×** | **2.22×** |
+| Glimmer K or V (unfused) | 6656×256 | **2.28×** | **2.27×** | **2.28×** | **2.23×** | **2.19×** | **2.18×** | **2.19×** | **2.22×** |
 | Glimmer O | 4096×6656 | **1.29×** | **1.28×** | **1.10×** | **1.08×** | **1.08×** | **1.07×** | **1.05×** | **1.03×** |
 | Glimmer gate/up | 6656×39936 | **1.04×** | **1.02×** | **1.02×** | **1.02×** | **1.02×** | **1.01×** | **1.01×** | **1.02×** |
 | Glimmer down | 19968×6656 | **1.13×** | **1.12×** | **1.07×** | **1.07×** | **1.08×** | **1.07×** | **1.05×** | **1.06×** |
@@ -89,7 +89,7 @@ Rows show the projection and K × N. Columns show M, the number of input rows. G
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Glimmer QKV | 6656×4608 | **1.02×** | **1.05×** | **1.07×** | **1.01×** | **1.01×** | 0.95× | 0.98× | **1.01×** | **1.00×** |
 | Glimmer Q / output gate | 6656×4096 | **1.03×** | **1.05×** | **1.08×** | **1.01×** | 0.95× | 0.96× | **1.01×** | **1.01×** | **1.03×** |
-| Glimmer K or V (isolated) | 6656×256 | **2.17×** | **1.97×** | **1.79×** | **1.16×** | **1.06×** | **1.15×** | 0.97× | **1.04×** | **1.02×** |
+| Glimmer K or V (unfused) | 6656×256 | **2.17×** | **1.97×** | **1.79×** | **1.16×** | **1.06×** | **1.15×** | 0.97× | **1.04×** | **1.02×** |
 | Glimmer O | 4096×6656 | **1.03×** | **1.06×** | **1.04×** | **1.01×** | 0.94× | 0.96× | 0.98× | **1.02×** | **1.02×** |
 | Glimmer gate/up | 6656×39936 | **1.03×** | **1.04×** | **1.04×** | **1.00×** | **1.03×** | **1.03×** | **1.03×** | **1.03×** | **1.02×** |
 | Glimmer down | 19968×6656 | **1.05×** | **1.10×** | **1.01×** | 0.98× | 0.98× | **1.01×** | **1.01×** | **1.02×** | **1.02×** |
@@ -111,7 +111,7 @@ Rows show the projection and K × N. Columns show M, the number of input rows. G
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Glimmer QKV | 6656×4608 | **1.31×** | **1.26×** | **1.14×** | **1.13×** | **1.13×** | **1.15×** | **1.11×** | **1.11×** |
 | Glimmer Q / output gate | 6656×4096 | **1.36×** | **1.30×** | **1.16×** | **1.16×** | **1.15×** | **1.16×** | **1.12×** | **1.11×** |
-| Glimmer K or V (isolated) | 6656×256 | **2.22×** | **2.21×** | **2.20×** | **2.18×** | **2.13×** | **2.14×** | **2.14×** | **2.13×** |
+| Glimmer K or V (unfused) | 6656×256 | **2.22×** | **2.21×** | **2.20×** | **2.18×** | **2.13×** | **2.14×** | **2.14×** | **2.13×** |
 | Glimmer O | 4096×6656 | **1.30×** | **1.28×** | **1.10×** | **1.10×** | **1.08×** | **1.07×** | **1.07×** | **1.07×** |
 | Glimmer gate/up | 6656×39936 | **1.06×** | **1.04×** | **1.03×** | **1.03×** | **1.02×** | **1.02×** | **1.03×** | **1.03×** |
 | Glimmer down | 19968×6656 | **1.12×** | **1.11×** | **1.07×** | **1.06×** | **1.07×** | **1.06×** | **1.07×** | **1.05×** |
@@ -128,7 +128,7 @@ Rows show the projection and K × N. Columns show M, the number of input rows. G
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Glimmer QKV | 6656×4608 | **1.02×** | **1.06×** | **1.09×** | **1.09×** | **1.06×** | **1.01×** | **1.03×** | **1.00×** | **1.06×** |
 | Glimmer Q / output gate | 6656×4096 | **1.03×** | **1.07×** | **1.08×** | **1.09×** | **1.05×** | **1.05×** | **1.09×** | **1.06×** | **1.09×** |
-| Glimmer K or V (isolated) | 6656×256 | **2.10×** | **1.90×** | **1.65×** | **1.40×** | **1.19×** | **1.17×** | **1.02×** | **1.07×** | **1.06×** |
+| Glimmer K or V (unfused) | 6656×256 | **2.10×** | **1.90×** | **1.65×** | **1.40×** | **1.19×** | **1.17×** | **1.02×** | **1.07×** | **1.06×** |
 | Glimmer O | 4096×6656 | **1.08×** | **1.05×** | **1.09×** | **1.08×** | **1.00×** | **1.05×** | **1.04×** | **1.08×** | **1.09×** |
 | Glimmer gate/up | 6656×39936 | **1.04×** | **1.06×** | **1.07×** | **1.04×** | **1.09×** | **1.08×** | **1.09×** | **1.09×** | **1.09×** |
 | Glimmer down | 19968×6656 | **1.04×** | **1.11×** | **1.00×** | **1.04×** | **1.02×** | **1.01×** | **1.01×** | **1.06×** | **1.05×** |
@@ -150,7 +150,7 @@ Rows show the projection and K × N. Columns show M, the number of input rows. G
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Glimmer QKV | 6656×4608 | **1.20×** | **1.22×** | **1.18×** | **1.18×** | **1.18×** | **1.18×** | **1.17×** | **1.17×** |
 | Glimmer Q / output gate | 6656×4096 | **1.24×** | **1.26×** | **1.20×** | **1.20×** | **1.19×** | **1.19×** | **1.17×** | **1.17×** |
-| Glimmer K or V (isolated) | 6656×256 | **2.10×** | **2.10×** | **2.10×** | **2.09×** | **2.09×** | **2.11×** | **2.07×** | **2.05×** |
+| Glimmer K or V (unfused) | 6656×256 | **2.10×** | **2.10×** | **2.10×** | **2.09×** | **2.09×** | **2.11×** | **2.07×** | **2.05×** |
 | Glimmer O | 4096×6656 | **1.17×** | **1.13×** | **1.14×** | **1.15×** | **1.15×** | **1.15×** | **1.03×** | **1.03×** |
 | Glimmer gate/up | 6656×39936 | **1.05×** | **1.04×** | **1.04×** | **1.05×** | **1.05×** | **1.05×** | **1.03×** | **1.03×** |
 | Glimmer down | 19968×6656 | **1.09×** | **1.09×** | **1.09×** | **1.09×** | **1.09×** | **1.09×** | **1.05×** | **1.05×** |
@@ -167,7 +167,7 @@ Rows show the projection and K × N. Columns show M, the number of input rows. G
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Glimmer QKV | 6656×4608 | **1.01×** | **1.03×** | **1.05×** | **1.03×** | **1.13×** | **1.22×** | **1.14×** | **1.11×** | **1.12×** |
 | Glimmer Q / output gate | 6656×4096 | 0.99× | **1.05×** | **1.04×** | **1.03×** | **1.13×** | **1.05×** | **1.14×** | **1.09×** | **1.15×** |
-| Glimmer K or V (isolated) | 6656×256 | **2.01×** | **1.87×** | **1.79×** | **1.61×** | **1.28×** | **1.17×** | **1.00×** | **1.10×** | **1.08×** |
+| Glimmer K or V (unfused) | 6656×256 | **2.01×** | **1.87×** | **1.79×** | **1.61×** | **1.28×** | **1.17×** | **1.00×** | **1.10×** | **1.08×** |
 | Glimmer O | 4096×6656 | **1.04×** | **1.05×** | **1.03×** | **1.13×** | **1.07×** | **1.05×** | **1.04×** | **1.11×** | **1.11×** |
 | Glimmer gate/up | 6656×39936 | **1.04×** | **1.07×** | **1.13×** | **1.08×** | **1.12×** | **1.11×** | **1.13×** | **1.13×** | **1.14×** |
 | Glimmer down | 19968×6656 | **1.04×** | **1.12×** | **1.23×** | **1.52×** | **1.27×** | **1.13×** | **1.05×** | **1.17×** | **1.16×** |
@@ -189,7 +189,7 @@ Rows show the projection and K × N. Columns show M, the number of input rows. G
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Glimmer QKV | 6656×4608 | **1.11×** | **1.07×** | **1.06×** | **1.06×** | **1.05×** | **1.05×** | **1.05×** | **1.04×** |
 | Glimmer Q / output gate | 6656×4096 | **1.17×** | **1.11×** | **1.09×** | **1.08×** | **1.06×** | **1.05×** | **1.06×** | **1.05×** |
-| Glimmer K or V (isolated) | 6656×256 | **2.79×** | **2.81×** | **2.80×** | **2.73×** | **2.71×** | **2.70×** | **2.74×** | **2.75×** |
+| Glimmer K or V (unfused) | 6656×256 | **2.79×** | **2.81×** | **2.80×** | **2.73×** | **2.71×** | **2.70×** | **2.74×** | **2.75×** |
 | Glimmer O | 4096×6656 | **1.13×** | **1.12×** | **1.11×** | **1.12×** | **1.11×** | **1.11×** | **1.09×** | **1.09×** |
 | Glimmer gate/up | 6656×39936 | **1.03×** | **1.02×** | **1.02×** | **1.02×** | **1.02×** | **1.03×** | **1.03×** | **1.03×** |
 | Glimmer down | 19968×6656 | **1.05×** | **1.03×** | **1.03×** | **1.03×** | **1.03×** | **1.03×** | **1.03×** | **1.03×** |
@@ -206,7 +206,7 @@ Rows show the projection and K × N. Columns show M, the number of input rows. G
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Glimmer QKV | 6656×4608 | 0.97× | **1.05×** | **1.04×** | **1.03×** | **1.00×** | **1.12×** | **1.01×** | **1.01×** | **1.00×** |
 | Glimmer Q / output gate | 6656×4096 | **1.02×** | **1.08×** | **1.00×** | **1.02×** | **1.06×** | **1.01×** | **1.02×** | **1.01×** | **1.00×** |
-| Glimmer K or V (isolated) | 6656×256 | **2.42×** | **3.27×** | **2.98×** | **4.45×** | **3.11×** | **2.06×** | **1.47×** | **1.09×** | **1.04×** |
+| Glimmer K or V (unfused) | 6656×256 | **2.42×** | **3.27×** | **2.98×** | **4.45×** | **3.11×** | **2.06×** | **1.47×** | **1.09×** | **1.04×** |
 | Glimmer O | 4096×6656 | **1.07×** | **1.04×** | **1.03×** | **1.18×** | **1.04×** | **1.00×** | **1.00×** | **1.01×** | **1.01×** |
 | Glimmer gate/up | 6656×39936 | **1.03×** | **1.03×** | 0.99× | **1.00×** | 0.99× | 0.98× | 0.98× | 0.98× | **1.01×** |
 | Glimmer down | 19968×6656 | 0.99× | **1.00×** | **1.11×** | **1.31×** | **1.10×** | **1.03×** | **1.01×** | **1.05×** | **1.05×** |
@@ -228,7 +228,7 @@ Rows show the projection and K × N. Columns show M, the number of input rows. G
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Glimmer QKV | 6656×4608 | **1.18×** | **1.15×** | **1.14×** | **1.14×** | **1.15×** | **1.16×** | **1.17×** | **1.17×** |
 | Glimmer Q / output gate | 6656×4096 | **1.22×** | **1.16×** | **1.16×** | **1.15×** | **1.17×** | **1.17×** | **1.18×** | **1.19×** |
-| Glimmer K or V (isolated) | 6656×256 | **2.53×** | **2.45×** | **2.46×** | **1.79×** | **1.81×** | **1.84×** | **1.93×** | **1.94×** |
+| Glimmer K or V (unfused) | 6656×256 | **2.53×** | **2.45×** | **2.46×** | **1.79×** | **1.81×** | **1.84×** | **1.93×** | **1.94×** |
 | Glimmer O | 4096×6656 | **1.21×** | **1.13×** | **1.18×** | **1.18×** | **1.18×** | **1.19×** | **1.15×** | **1.16×** |
 | Glimmer gate/up | 6656×39936 | **1.05×** | **1.04×** | **1.04×** | **1.04×** | **1.04×** | **1.04×** | **1.04×** | **1.04×** |
 | Glimmer down | 19968×6656 | **1.07×** | **1.07×** | **1.05×** | **1.04×** | **1.05×** | **1.05×** | **1.03×** | **1.03×** |
@@ -245,7 +245,7 @@ Rows show the projection and K × N. Columns show M, the number of input rows. G
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Glimmer QKV | 6656×4608 | **1.13×** | **1.12×** | **1.32×** | **1.04×** | **1.08×** | **1.16×** | **1.13×** | **1.12×** | **1.09×** |
 | Glimmer Q / output gate | 6656×4096 | **1.14×** | **1.13×** | **1.34×** | **1.03×** | **1.15×** | **1.03×** | **1.12×** | **1.07×** | **1.09×** |
-| Glimmer K or V (isolated) | 6656×256 | **2.31×** | **1.96×** | **1.78×** | **4.35×** | **3.01×** | **2.29×** | **1.48×** | **1.11×** | **1.14×** |
+| Glimmer K or V (unfused) | 6656×256 | **2.31×** | **1.96×** | **1.78×** | **4.35×** | **3.01×** | **2.29×** | **1.48×** | **1.11×** | **1.14×** |
 | Glimmer O | 4096×6656 | **1.20×** | **1.36×** | **1.18×** | **1.21×** | **1.03×** | **1.03×** | **1.00×** | **1.06×** | **1.05×** |
 | Glimmer gate/up | 6656×39936 | **1.05×** | 0.99× | **1.26×** | **1.00×** | **1.06×** | **1.05×** | **1.08×** | **1.07×** | **1.07×** |
 | Glimmer down | 19968×6656 | **1.04×** | **1.23×** | **1.33×** | **1.29×** | **1.05×** | **1.05×** | **1.02×** | **1.12×** | **1.10×** |
@@ -635,29 +635,31 @@ The NVIDIA GeForce RTX 5090 has a theoretical memory bandwidth of **1,792.1 GB/s
 
 Throughput counts 2 × M × K × N operations (median per-layer CUDA-graph replay time).
 
-| Format | Reference | GemLite PTX (TFLOP/s) | Reference (TFLOP/s) | Speedup |
-| --- | --- | ---: | ---: | ---: |
-| NVFP4 | FlashInfer CUTLASS | **1,347.3** | 1,160.1 | **1.16×** |
-| MXFP4 | FlashInfer cuDNN | **1,432.4** | 632.6 | **2.26×** |
-| MXFP8 | FlashInfer CUTLASS | **629.7** | 510.3 | **1.23×** |
-| FP8 block | vLLM / FlashInfer CUTLASS | **448.5** | 445.9 | **1.01×** |
-| FP8 channel | vLLM CUTLASS | **468.5** | 430.5 | **1.09×** |
+At NVIDIA's reference boost clock of **2,407 MHz** (170 SMs), the GeForce RTX 5090 has a theoretical dense Tensor Core peak of **1,676.2 TFLOP/s for FP4**, **838.1 TFLOP/s for MXFP8**, and **419.0 TFLOP/s for standard FP8 with FP32 accumulation** (GeForce halves standard FP8 FP32-accumulate MMA rate relative to MXFP8/RTX PRO cards). Percentages are computed against this reference boost clock (no separate sustained-clock survey was recorded on RTX 5090); under 575 W TDP live SM clocks can boost above 2,407 MHz, so standard FP8 values can exceed 100% of reference boost.
+
+| Format | GemLite PTX (TFLOP/s) | Boost-clock % of peak | Reference (TFLOP/s) | Boost-clock % of peak |
+| --- | ---: | ---: | ---: | ---: |
+| NVFP4 | **1,347.3** | **80.4%** | 1,160.1 | 69.2% |
+| MXFP4 | **1,432.4** | **85.5%** | 632.6 | 37.7% |
+| MXFP8 | **629.7** | **75.1%** | 510.3 | 60.9% |
+| FP8 block | **448.5** | **107.1%** | 445.9 | 106.4% |
+| FP8 channel | **468.5** | **111.8%** | 430.5 | 102.7% |
 
 ### Attention benchmarks
 
 #### BF16 KV cache (`head_dim = 128, 256, 512`)
 
-Paged BF16 attention (`head_dim = 128, 256, 512`, page size 16) in stacked CUDA graphs with 4× L2 eviction using the manifest-selected PTX kernel (`ptx.set_autotune(None)`, zero PTX modifications). Each cell shows **FlashAttention time / GemLite PTX time** (FlashAttention via FlashInfer FA2 on prefill/verify/drafter, and the fastest of FlashInfer FA2, Tensor-Core Decode, and non-TC Decode on decode `Q = 1`), alongside speedup vs. vLLM `TRITON_ATTN`. Theoretical memory bandwidth is **1,792.1 GB/s**.
+Paged BF16 attention (`head_dim = 128, 256, 512`, page size 16) in stacked CUDA graphs with 4× L2 eviction using the manifest-selected PTX kernel (`ptx.set_autotune(None)`, zero PTX modifications). Each cell shows **FlashAttention time / GemLite PTX time** (FlashAttention via FlashInfer FA2 on prefill/verify/drafter, and the fastest of FlashInfer FA2, Tensor-Core Decode, and non-TC Decode on decode `Q = 1`), alongside speedup vs. vLLM `TRITON_ATTN`. At NVIDIA's reference boost clock of **2,407 MHz** (170 SMs), GeForce RTX 5090 BF16 FP32-accumulate Tensor Core peak is **209.5 TFLOP/s** (live boost clocks under 575 W TDP can run above 2,407 MHz, so values can exceed 100% of reference boost). Theoretical memory bandwidth is **1,792.1 GB/s**.
 
 <details>
 <summary>head_dim = 128 · Prefill (full causal & sliding window w = 2048) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Glimmer-128 32/2 4K full | 32 / 2 | 4096 × 4096 | full | **1.23×** | **2.00×** | 658.8 | 812.8 | 208.7 |
-| Glimmer-128 32/2 16K full | 32 / 2 | 16384 × 16384 | full | **1.03×** | **2.13×** | 9850.0 | 10175.1 | 223.3 |
-| Glimmer-128 32/2 16K w=2048 | 32 / 2 | 16384 × 16384 | 2048 | **1.01×** | **2.30×** | 2408.4 | 2420.8 | 214.0 |
-| Qwen-128 28/4 16K full (G=7) | 28 / 4 | 16384 × 16384 | full | **1.04×** | **2.42×** | 8681.9 | 9029.7 | 221.6 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Glimmer-128 32/2 4K full | 32 / 2 | 4096 × 4096 | full | **1.23×** | **2.00×** | 658.8 | 812.8 | 208.7 | 99.6% |
+| Glimmer-128 32/2 16K full | 32 / 2 | 16384 × 16384 | full | **1.03×** | **2.13×** | 9850.0 | 10175.1 | 223.3 | 106.6% |
+| Glimmer-128 32/2 16K w=2048 | 32 / 2 | 16384 × 16384 | 2048 | **1.01×** | **2.30×** | 2408.4 | 2420.8 | 214.0 | 102.2% |
+| Qwen-128 28/4 16K full (G=7) | 28 / 4 | 16384 × 16384 | full | **1.04×** | **2.42×** | 8681.9 | 9029.7 | 221.6 | 105.8% |
 
 </details>
 
@@ -678,11 +680,11 @@ Paged BF16 attention (`head_dim = 128, 256, 512`, page size 16) in stacked CUDA 
 <details>
 <summary>head_dim = 256 · Prefill (sliding window w = 1024 & full causal) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemma4-256 32/16 4K w=1024 | 32 / 16 | 4096 × 4096 | 1024 | **1.08×** | **2.12×** | 591.5 | 637.0 | 203.3 |
-| Gemma4-256 32/16 16K w=1024 | 32 / 16 | 16384 × 16384 | 1024 | **1.04×** | **2.06×** | 2602.5 | 2698.3 | 204.6 |
-| Gemma4-256 32/16 16K full | 32 / 16 | 16384 × 16384 | full | **1.10×** | **2.10×** | 19894.3 | 21832.7 | 221.1 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma4-256 32/16 4K w=1024 | 32 / 16 | 4096 × 4096 | 1024 | **1.08×** | **2.12×** | 591.5 | 637.0 | 203.3 | 97.1% |
+| Gemma4-256 32/16 16K w=1024 | 32 / 16 | 16384 × 16384 | 1024 | **1.04×** | **2.06×** | 2602.5 | 2698.3 | 204.6 | 97.7% |
+| Gemma4-256 32/16 16K full | 32 / 16 | 16384 × 16384 | full | **1.10×** | **2.10×** | 19894.3 | 21832.7 | 221.1 | 105.5% |
 
 </details>
 
@@ -701,10 +703,10 @@ Paged BF16 attention (`head_dim = 128, 256, 512`, page size 16) in stacked CUDA 
 <details>
 <summary>head_dim = 512 · Prefill (full causal) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemma4-512 32/4 4K full | 32 / 4 | 4096 × 4096 | full | **1.60×** | **1.91×** | 2849.2 | 4562.5 | 193.0 |
-| Gemma4-512 32/4 16K full | 32 / 4 | 16384 × 16384 | full | **1.55×** | **1.89×** | 44236.5 | 68687.4 | 198.9 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma4-512 32/4 4K full | 32 / 4 | 4096 × 4096 | full | **1.60×** | **1.91×** | 2849.2 | 4562.5 | 193.0 | 92.1% |
+| Gemma4-512 32/4 16K full | 32 / 4 | 16384 × 16384 | full | **1.55×** | **1.89×** | 44236.5 | 68687.4 | 198.9 | 94.9% |
 
 </details>
 
@@ -721,15 +723,15 @@ Paged BF16 attention (`head_dim = 128, 256, 512`, page size 16) in stacked CUDA 
 
 #### FP8 KV cache (`head_dim = 128, 256, 512`, BF16 Q/O, FP8 E4M3 K/V)
 
-Same stacked CUDA-graph + 4× L2 eviction methodology (`ptx.set_autotune(None)`, `k_scale = v_scale = 0.5`). Compares GemLite PTX FP8 KV against the best of FlashInfer (`FA2`, Tensor-Core Decode, non-TC Decode) and vLLM `TRITON_ATTN`. Theoretical memory bandwidth is **1,792.1 GB/s**; all 39 measured shapes match FlashInfer FA2 with cosine similarity `>= 0.99959` (**38/39 wins vs. FlashInfer**, **39/39 wins vs. Triton**). On `Q = 16` verify (`head_dim = 128`), vLLM's `triton_unified_attention.py` hard-caps 3D split-KV at `MAX_3D_QUERY_LEN = 8` and falls back to the 2D non-split kernel.
+Same stacked CUDA-graph + 4× L2 eviction methodology (`ptx.set_autotune(None)`, `k_scale = v_scale = 0.5`). Compares GemLite PTX FP8 KV against the best of FlashInfer (`FA2`, Tensor-Core Decode, non-TC Decode) and vLLM `TRITON_ATTN`. At NVIDIA's reference boost clock of **2,407 MHz** (170 SMs), GeForce RTX 5090 standard FP8 FP32-accumulate Tensor Core peak is **419.0 TFLOP/s** (live boost clocks under 575 W TDP can run above 2,407 MHz). Theoretical memory bandwidth is **1,792.1 GB/s**; all 39 measured shapes match FlashInfer FA2 with cosine similarity `>= 0.99959` (**38/39 wins vs. FlashInfer**, **39/39 wins vs. Triton**). On `Q = 16` verify (`head_dim = 128`), vLLM's `triton_unified_attention.py` hard-caps 3D split-KV at `MAX_3D_QUERY_LEN = 8` and falls back to the 2D non-split kernel.
 
 <details>
 <summary>FP8 KV · head_dim = 128 · Prefill (full causal & sliding window w = 2048) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Glimmer-128 32/2 4K full | 32 / 2 | 4096 × 4096 | full | **2.36×** | **3.89×** | 371.4 | 877.3 | 370.2 |
-| Glimmer-128 32/2 16K full | 32 / 2 | 16384 × 16384 | full | **1.99×** | **4.28×** | 5353.2 | 10655.0 | 410.8 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Glimmer-128 32/2 4K full | 32 / 2 | 4096 × 4096 | full | **2.36×** | **3.89×** | 371.4 | 877.3 | 370.2 | 88.3% |
+| Glimmer-128 32/2 16K full | 32 / 2 | 16384 × 16384 | full | **1.99×** | **4.28×** | 5353.2 | 10655.0 | 410.8 | 98.0% |
 
 </details>
 
@@ -747,11 +749,11 @@ Same stacked CUDA-graph + 4× L2 eviction methodology (`ptx.set_autotune(None)`,
 <details>
 <summary>FP8 KV · head_dim = 256 · Prefill (sliding window w = 1024 & full causal) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemma4-256 32/16 4K w=1024 | 32 / 16 | 4096 × 4096 | 1024 | **2.65×** | **3.51×** | 329.7 | 873.1 | 364.8 |
-| Gemma4-256 32/16 16K w=1024 | 32 / 16 | 16384 × 16384 | 1024 | **2.87×** | **3.62×** | 1366.8 | 3925.4 | 389.7 |
-| Gemma4-256 32/16 16K full | 32 / 16 | 16384 × 16384 | full | **2.68×** | **5.85×** | 10296.0 | 27589.3 | 427.2 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma4-256 32/16 4K w=1024 | 32 / 16 | 4096 × 4096 | 1024 | **2.65×** | **3.51×** | 329.7 | 873.1 | 364.8 | 87.1% |
+| Gemma4-256 32/16 16K w=1024 | 32 / 16 | 16384 × 16384 | 1024 | **2.87×** | **3.62×** | 1366.8 | 3925.4 | 389.7 | 93.0% |
+| Gemma4-256 32/16 16K full | 32 / 16 | 16384 × 16384 | full | **2.68×** | **5.85×** | 10296.0 | 27589.3 | 427.2 | 102.0% |
 
 </details>
 
@@ -770,10 +772,10 @@ Same stacked CUDA-graph + 4× L2 eviction methodology (`ptx.set_autotune(None)`,
 <details>
 <summary>FP8 KV · head_dim = 512 · Prefill (full causal) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemma4-512 32/4 4K full | 32 / 4 | 4096 × 4096 | full | **2.84×** | **3.00×** | 1584.0 | 4491.2 | 347.2 |
-| Gemma4-512 32/4 16K full | 32 / 4 | 16384 × 16384 | full | **2.90×** | **3.21×** | 22678.3 | 65756.7 | 387.9 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma4-512 32/4 4K full | 32 / 4 | 4096 × 4096 | full | **2.84×** | **3.00×** | 1584.0 | 4491.2 | 347.2 | 82.9% |
+| Gemma4-512 32/4 16K full | 32 / 4 | 16384 × 16384 | full | **2.90×** | **3.21×** | 22678.3 | 65756.7 | 387.9 | 92.6% |
 
 </details>
 
@@ -884,29 +886,31 @@ The NVIDIA RTX PRO 4000 Blackwell has a theoretical memory bandwidth of **672.0 
 
 Throughput counts 2 × M × K × N operations (median per-layer CUDA-graph replay time).
 
-| Format | Reference | GemLite PTX (TFLOP/s) | Reference (TFLOP/s) | Speedup |
-| --- | --- | ---: | ---: | ---: |
-| NVFP4 | FlashInfer CUTLASS | **438.9** | 278.1 | **1.58×** |
-| MXFP4 | FlashInfer cuDNN | **406.5** | 195.5 | **2.08×** |
-| MXFP8 | FlashInfer CUTLASS | **201.5** | 131.2 | **1.54×** |
-| FP8 block | vLLM / FlashInfer CUTLASS | 193.1 | **196.7** | 0.98× |
-| FP8 channel | vLLM CUTLASS | **211.0** | 135.8 | **1.55×** |
+From NVIDIA's published boost-clock specification (70 SMs, 1,290 sparse AI TOPS), the RTX PRO 4000 Blackwell has a theoretical dense Tensor Core peak of **645.1 TFLOP/s for FP4** and **322.6 TFLOP/s for FP8**. Percentages are computed against this published boost-clock peak (no separate sustained-clock survey was recorded on RTX PRO 4000); under its 145 W TDP limit, sustained SM clocks during dense 16K³ GEMMs run significantly below peak boost.
+
+| Format | GemLite PTX (TFLOP/s) | Boost-clock % of peak | Reference (TFLOP/s) | Boost-clock % of peak |
+| --- | ---: | ---: | ---: | ---: |
+| NVFP4 | **438.9** | **68.0%** | 278.1 | 43.1% |
+| MXFP4 | **406.5** | **63.0%** | 195.5 | 30.3% |
+| MXFP8 | **201.5** | **62.5%** | 131.2 | 40.7% |
+| FP8 block | 193.1 | 59.9% | **196.7** | **61.0%** |
+| FP8 channel | **211.0** | **65.4%** | 135.8 | 42.1% |
 
 ### Attention benchmarks
 
 #### BF16 KV cache (`head_dim = 128, 256, 512`)
 
-Paged BF16 attention (`head_dim = 128, 256, 512`, page size 16) in stacked CUDA graphs with 4× L2 eviction using the manifest-selected PTX kernel (`ptx.set_autotune(None)`, zero PTX modifications). Each cell shows **FlashAttention time / GemLite PTX time** (FlashAttention via FlashInfer FA2 on prefill/verify/drafter, and the fastest of FlashInfer FA2, Tensor-Core Decode, and non-TC Decode on decode `Q = 1`), alongside speedup vs. vLLM `TRITON_ATTN`. Theoretical memory bandwidth is **672.0 GB/s**.
+Paged BF16 attention (`head_dim = 128, 256, 512`, page size 16) in stacked CUDA graphs with 4× L2 eviction using the manifest-selected PTX kernel (`ptx.set_autotune(None)`, zero PTX modifications). Each cell shows **FlashAttention time / GemLite PTX time** (FlashAttention via FlashInfer FA2 on prefill/verify/drafter, and the fastest of FlashInfer FA2, Tensor-Core Decode, and non-TC Decode on decode `Q = 1`), alongside speedup vs. vLLM `TRITON_ATTN`. From NVIDIA's published boost-clock specification (70 SMs), RTX PRO 4000 Blackwell dense BF16 Tensor Core peak is **161.3 TFLOP/s** (sustained clocks run lower under 145 W TDP). Theoretical memory bandwidth is **672.0 GB/s**.
 
 <details>
 <summary>head_dim = 128 · Prefill (full causal & sliding window w = 2048) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Glimmer-128 32/2 4K full | 32 / 2 | 4096 × 4096 | full | **1.04×** | **2.72×** | 1400.5 | 1461.0 | 98.2 |
-| Glimmer-128 32/2 16K full | 32 / 2 | 16384 × 16384 | full | **1.01×** | **2.78×** | 21428.4 | 21569.1 | 102.6 |
-| Glimmer-128 32/2 16K w=2048 | 32 / 2 | 16384 × 16384 | 2048 | 0.99× | **3.30×** | 5366.2 | 5325.6 | 96.0 |
-| Qwen-128 28/4 16K full (G=7) | 28 / 4 | 16384 × 16384 | full | **1.01×** | **3.34×** | 18990.9 | 19115.7 | 101.3 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Glimmer-128 32/2 4K full | 32 / 2 | 4096 × 4096 | full | **1.04×** | **2.72×** | 1400.5 | 1461.0 | 98.2 | 60.9% |
+| Glimmer-128 32/2 16K full | 32 / 2 | 16384 × 16384 | full | **1.01×** | **2.78×** | 21428.4 | 21569.1 | 102.6 | 63.6% |
+| Glimmer-128 32/2 16K w=2048 | 32 / 2 | 16384 × 16384 | 2048 | 0.99× | **3.30×** | 5366.2 | 5325.6 | 96.0 | 59.5% |
+| Qwen-128 28/4 16K full (G=7) | 28 / 4 | 16384 × 16384 | full | **1.01×** | **3.34×** | 18990.9 | 19115.7 | 101.3 | 62.8% |
 
 </details>
 
@@ -927,11 +931,11 @@ Paged BF16 attention (`head_dim = 128, 256, 512`, page size 16) in stacked CUDA 
 <details>
 <summary>head_dim = 256 · Prefill (sliding window w = 1024 & full causal) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemma4-256 32/16 4K w=1024 | 32 / 16 | 4096 × 4096 | 1024 | **1.14×** | **2.32×** | 1394.0 | 1585.1 | 86.3 |
-| Gemma4-256 32/16 16K w=1024 | 32 / 16 | 16384 × 16384 | 1024 | **1.13×** | **2.34×** | 6064.8 | 6824.5 | 87.8 |
-| Gemma4-256 32/16 16K full | 32 / 16 | 16384 × 16384 | full | **1.11×** | **2.90×** | 45929.6 | 50926.1 | 95.8 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma4-256 32/16 4K w=1024 | 32 / 16 | 4096 × 4096 | 1024 | **1.14×** | **2.32×** | 1394.0 | 1585.1 | 86.3 | 53.5% |
+| Gemma4-256 32/16 16K w=1024 | 32 / 16 | 16384 × 16384 | 1024 | **1.13×** | **2.34×** | 6064.8 | 6824.5 | 87.8 | 54.4% |
+| Gemma4-256 32/16 16K full | 32 / 16 | 16384 × 16384 | full | **1.11×** | **2.90×** | 45929.6 | 50926.1 | 95.8 | 59.4% |
 
 </details>
 
@@ -950,10 +954,10 @@ Paged BF16 attention (`head_dim = 128, 256, 512`, page size 16) in stacked CUDA 
 <details>
 <summary>head_dim = 512 · Prefill (full causal) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemma4-512 32/4 4K full | 32 / 4 | 4096 × 4096 | full | **1.77×** | **2.06×** | 6611.8 | 11728.6 | 83.2 |
-| Gemma4-512 32/4 16K full | 32 / 4 | 16384 × 16384 | full | **1.71×** | **2.03×** | 103961.0 | 178138.0 | 84.6 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma4-512 32/4 4K full | 32 / 4 | 4096 × 4096 | full | **1.77×** | **2.06×** | 6611.8 | 11728.6 | 83.2 | 51.6% |
+| Gemma4-512 32/4 16K full | 32 / 4 | 16384 × 16384 | full | **1.71×** | **2.03×** | 103961.0 | 178138.0 | 84.6 | 52.5% |
 
 </details>
 
@@ -970,15 +974,15 @@ Paged BF16 attention (`head_dim = 128, 256, 512`, page size 16) in stacked CUDA 
 
 #### FP8 KV cache (`head_dim = 128, 256, 512`, BF16 Q/O, FP8 E4M3 K/V)
 
-Same stacked CUDA-graph + 4× L2 eviction methodology (`ptx.set_autotune(None)`, `k_scale = v_scale = 0.5`). Compares GemLite PTX FP8 KV against the best of FlashInfer (`FA2`, Tensor-Core Decode, non-TC Decode) and vLLM `TRITON_ATTN`. Theoretical memory bandwidth is **672.0 GB/s**; all 39 measured shapes match FlashInfer FA2 with cosine similarity `>= 0.99959` (**38/39 wins vs. FlashInfer**, **39/39 wins vs. Triton**). On `Q = 16` verify (`head_dim = 128`), vLLM's `triton_unified_attention.py` hard-caps 3D split-KV at `MAX_3D_QUERY_LEN = 8` and falls back to the 2D non-split kernel.
+Same stacked CUDA-graph + 4× L2 eviction methodology (`ptx.set_autotune(None)`, `k_scale = v_scale = 0.5`). Compares GemLite PTX FP8 KV against the best of FlashInfer (`FA2`, Tensor-Core Decode, non-TC Decode) and vLLM `TRITON_ATTN`. From NVIDIA's published boost-clock specification (70 SMs), RTX PRO 4000 Blackwell dense FP8 Tensor Core peak is **322.6 TFLOP/s** (sustained clocks run lower under 145 W TDP). Theoretical memory bandwidth is **672.0 GB/s**; all 39 measured shapes match FlashInfer FA2 with cosine similarity `>= 0.99959` (**38/39 wins vs. FlashInfer**, **39/39 wins vs. Triton**). On `Q = 16` verify (`head_dim = 128`), vLLM's `triton_unified_attention.py` hard-caps 3D split-KV at `MAX_3D_QUERY_LEN = 8` and falls back to the 2D non-split kernel.
 
 <details>
 <summary>FP8 KV · head_dim = 128 · Prefill (full causal & sliding window w = 2048) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Glimmer-128 32/2 4K full | 32 / 2 | 4096 × 4096 | full | **1.78×** | **5.31×** | 902.9 | 1607.2 | 152.3 |
-| Glimmer-128 32/2 16K full | 32 / 2 | 16384 × 16384 | full | **1.79×** | **5.76×** | 13010.5 | 23312.1 | 169.0 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Glimmer-128 32/2 4K full | 32 / 2 | 4096 × 4096 | full | **1.78×** | **5.31×** | 902.9 | 1607.2 | 152.3 | 47.2% |
+| Glimmer-128 32/2 16K full | 32 / 2 | 16384 × 16384 | full | **1.79×** | **5.76×** | 13010.5 | 23312.1 | 169.0 | 52.4% |
 
 </details>
 
@@ -996,11 +1000,11 @@ Same stacked CUDA-graph + 4× L2 eviction methodology (`ptx.set_autotune(None)`,
 <details>
 <summary>FP8 KV · head_dim = 256 · Prefill (sliding window w = 1024 & full causal) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemma4-256 32/16 4K w=1024 | 32 / 16 | 4096 × 4096 | 1024 | **2.54×** | **3.67×** | 867.8 | 2202.6 | 138.6 |
-| Gemma4-256 32/16 16K w=1024 | 32 / 16 | 16384 × 16384 | 1024 | **2.60×** | **3.76×** | 3741.6 | 9734.4 | 142.3 |
-| Gemma4-256 32/16 16K full | 32 / 16 | 16384 × 16384 | full | **2.18×** | **5.94×** | 28959.1 | 63109.0 | 151.9 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma4-256 32/16 4K w=1024 | 32 / 16 | 4096 × 4096 | 1024 | **2.54×** | **3.67×** | 867.8 | 2202.6 | 138.6 | 43.0% |
+| Gemma4-256 32/16 16K w=1024 | 32 / 16 | 16384 × 16384 | 1024 | **2.60×** | **3.76×** | 3741.6 | 9734.4 | 142.3 | 44.1% |
+| Gemma4-256 32/16 16K full | 32 / 16 | 16384 × 16384 | full | **2.18×** | **5.94×** | 28959.1 | 63109.0 | 151.9 | 47.1% |
 
 </details>
 
@@ -1019,10 +1023,10 @@ Same stacked CUDA-graph + 4× L2 eviction methodology (`ptx.set_autotune(None)`,
 <details>
 <summary>FP8 KV · head_dim = 512 · Prefill (full causal) · FlashInfer FA2 & vLLM Triton</summary>
 
-| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Gemma4-512 32/4 4K full | 32 / 4 | 4096 × 4096 | full | **3.17×** | **3.34×** | 3774.5 | 11964.4 | 145.7 |
-| Gemma4-512 32/4 16K full | 32 / 4 | 16384 × 16384 | full | **3.04×** | **3.39×** | 57395.8 | 174215.5 | 153.3 |
+| Shape | H_q / H_kv | Q × KV | Window | Speedup vs FlashAttention | Speedup vs Triton | GemLite PTX (µs) | FlashAttention (µs) | GemLite TFLOP/s | Boost-clock % of peak |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemma4-512 32/4 4K full | 32 / 4 | 4096 × 4096 | full | **3.17×** | **3.34×** | 3774.5 | 11964.4 | 145.7 | 45.2% |
+| Gemma4-512 32/4 16K full | 32 / 4 | 16384 × 16384 | full | **3.04×** | **3.39×** | 57395.8 | 174215.5 | 153.3 | 47.5% |
 
 </details>
 

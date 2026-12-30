@@ -38,17 +38,6 @@ from vllm.model_executor.layers.quantization.compressed_tensors.schemes import (
 )
 from vllm.model_executor.layers.quantization.fp8 import Fp8Config, Fp8LinearMethod
 try:
-    from vllm.model_executor.layers.quantization.gguf import (
-        GGUFConfig, GGUFLinearMethod,
-    )
-    _HAS_GGUF = True
-except ModuleNotFoundError:
-    from vllm.model_executor.layers.linear import LinearMethodBase
-    from vllm.model_executor.layers.quantization.base_config import QuantizationConfig
-    GGUFConfig = QuantizationConfig
-    GGUFLinearMethod = LinearMethodBase
-    _HAS_GGUF = False
-try:
     from vllm.model_executor.layers.quantization.gptq import (
         GPTQConfig, GPTQLinearMethod,
     )
@@ -89,7 +78,7 @@ from .schemes import (
     GemliteCTW8A16Fp8, GemliteCTW8A8Mxfp8,
     GemliteCTW8A8Int8, GemliteCTWNA16Int,
     GemliteFp8BlockLinearMethod, GemliteFp8PerTensorLinearMethod,
-    GemliteA16W4GroupLinearMethod, GemliteGGUFLinearMethod,
+    GemliteA16W4GroupLinearMethod,
     GemliteNvFp4LinearMethod, GemliteMxFp8LinearMethod,
 )
 
@@ -147,12 +136,11 @@ SUPPORTED = {
     "A16W8_FP8",            # FP8 weight-only per-channel
     "A16W8_INT8",           # INT8 weight-only
     "A8W8_INT8_DYNAMIC",    # INT8 dynamic
-    "A8W8_MXFP_DYNAMIC",    # MXFP8 dynamic (compressed-tensors and PTX ModelOpt)
+    "A8W8_MXFP_DYNAMIC",    # MXFP8 dynamic (compressed-tensors; ModelOpt MXFP8 on PTX backend)
     "A4W4_NVFP_DYNAMIC",    # NVFP4 (ModelOpt + compressed-tensors)
     "A8W4_MXFP_DYNAMIC",    # MXFP4 weights + dynamic MXFP8 activations
     "A4W4_MXFP_DYNAMIC",    # MXFP4 dynamic
     "A16W4_MXFP",           # MXFP4 weight-only
-    "A16W2_HQQ_INT",        # GGUF Q2_K int2 weight-only
     "A16W4_HQQ_INT",        # HQQ/GPTQ/AWQ int4 weight-only
     "A16W8_HQQ_INT",        # HQQ/GPTQ/AWQ int8 weight-only
 }
@@ -524,33 +512,6 @@ class GemliteAwqMarlinConfig(AWQMarlinConfig):
 
 
 # ---------------------------------------------------------------------------
-# GGUF
-# ---------------------------------------------------------------------------
-
-_GGUF_TOGGLES = frozenset({"A16W2_HQQ_INT", "A16W4_HQQ_INT", "A16W8_HQQ_INT"})
-
-
-class GemliteGGUFConfig(GGUFConfig):
-    """Wrap stock GGUFLinearMethod with GemliteGGUFLinearMethod for supported
-    affine block types:
-        Q4_0 / Q4_1 / Q4_K -> A16W4_HQQ_INT
-        Q8_0               -> A16W8_HQQ_INT
-        Q2_K               -> A16W2_HQQ_INT
-    Unsupported types (Q3_K/Q5_K/Q6_K, IQ_*, MoE, embedding) fall through."""
-
-    @classmethod
-    def get_name(cls):
-        return "gguf"
-
-    def get_quant_method(self, layer, prefix):
-        method = super().get_quant_method(layer, prefix)
-        if (not _layer_skipped(prefix) and type(method) is GGUFLinearMethod
-                and _ENABLED & _GGUF_TOGGLES):
-            return GemliteGGUFLinearMethod(self)
-        return method
-
-
-# ---------------------------------------------------------------------------
 # enable_gemlite
 # ---------------------------------------------------------------------------
 
@@ -562,9 +523,6 @@ _V2_SUPPORTED_METHODS = (
     "GemliteAwqLinearMethod",
     "GemliteA16W8Int8LinearMethod",
     "GemliteA8W8Int8DynamicLinearMethod",
-    # GGUF uses the legacy weight loader (shard_id / data_container) — keep it
-    # OFF the v2 list or fused qkv/gate_up loading routes to load_qkv_weight
-    # which isn't set up on plain UninitializedParameters.
 )
 
 
@@ -605,8 +563,6 @@ def _build_overrides() -> dict[str, type]:
         else:
             o["awq"] = GemliteAwqConfig
             o["awq_marlin"] = GemliteAwqMarlinConfig
-    if _HAS_GGUF and _ENABLED & _GGUF_TOGGLES:
-        o["gguf"] = GemliteGGUFConfig
     return o
 
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Author: Dr. Hicham Badri
 """gemlite LinearMethod schemes: FP8 block / per-tensor, NVFP4, MXFP4,
-INT8 (A16W8, A8W8), A16Wn GPTQ/HQQ, A16Wn AWQ, GGUF, and compressed-tensors
+INT8 (A16W8, A8W8), A16Wn GPTQ/HQQ, A16Wn AWQ, and compressed-tensors
 wrappers for NVFP4/MXFP4/MXFP8."""
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import torch
 from gemlite.helper import (
     A4W4_MXFP_dynamic, A4W4_NVFP_dynamic, A8W4_MXFP_dynamic, A8W8_fp8_dynamic,
     A8W8_int8_dynamic, A8W8_MXFP_dynamic,
-    A16W2_HQQ_INT, A16W4_HQQ_INT, A16W4_MXFP, A16W4_NVFP,
+    A16W4_HQQ_INT, A16W4_MXFP, A16W4_NVFP,
     A16W8_HQQ_INT, A16W8_INT8, A16W8_FP8,
 )
 from gemlite.triton_kernels.config import BLOCK_QUANT_SIZE
@@ -56,11 +56,6 @@ from vllm.model_executor.layers.quantization.fp8 import Fp8LinearMethod
 from vllm.model_executor.layers.quantization.utils.w8a8_utils import (
     convert_to_channelwise,
 )
-try:
-    from vllm.model_executor.layers.quantization.gguf import GGUFLinearMethod
-except ModuleNotFoundError:
-    from vllm.model_executor.layers.linear import LinearMethodBase
-    GGUFLinearMethod = LinearMethodBase
 
 from .common import (
     GemliteApplyMixin, GemliteCTApplyMixin, StockWrappedGemliteMethod,
@@ -74,7 +69,7 @@ logger = logging.getLogger(__name__)
 # shared helpers
 # ---------------------------------------------------------------------------
 
-HQQ_INT_BY_BITS = {2: A16W2_HQQ_INT, 4: A16W4_HQQ_INT, 8: A16W8_HQQ_INT}
+HQQ_INT_BY_BITS = {4: A16W4_HQQ_INT, 8: A16W8_HQQ_INT}
 
 
 def _scalar_max_fp32(t):
@@ -694,92 +689,3 @@ class GemliteCTWNA16Int(GemliteCTApplyMixin, CompressedTensorsWNA16):
             dtype=_pick_dtype(layer, attr="params_dtype", default=scales.dtype),
         )
         _attach(layer, gl, _CT_WNA16_CLEANUP)
-
-
-# ---------------------------------------------------------------------------
-# GGUF (Q4_0 / Q4_1 / Q4_K / Q8_0 / Q2_K -> A16W{2,4,8}_HQQ_INT)
-# ---------------------------------------------------------------------------
-
-class GemliteGGUFLinearMethod(GemliteApplyMixin, GGUFLinearMethod):
-    """GGUF weight-only via A16W{2,4,8}_HQQ_INT for supported block types.
-
-    Inherits create_weights from stock GGUFLinearMethod, runs the stock
-    padded-weight materialization, then decodes each shard and attaches a
-    GemLiteLinear. apply() always routes through gemlite_linear so
-    torch.compile never traces stock's ggml_mul_mat_a8 path."""
-
-    def process_weights_after_loading(self, layer):
-        # Stock pads shards across N, sets up qweight.shard_offset_map /
-        # shard_weight_type, re-registers qweight as a Parameter. Need all
-        # of that before decoding.
-        super().process_weights_after_loading(layer)
-        prefix = getattr(layer, "prefix", "") or layer.__class__.__name__
-
-        try:
-            gl = self._build_gemlite(layer)
-        except Exception as e:
-            logger.warning("Failed to use gemlite at %s (%s: %s), reverting to stock",
-                           prefix, type(e).__name__, e)
-            layer.quant_method = GGUFLinearMethod(self.quant_config)
-            return
-        if gl is None:
-            logger.warning("Unsupported GGUF ggml_type at %s, reverting to stock",
-                           prefix)
-            layer.quant_method = GGUFLinearMethod(self.quant_config)
-            return
-
-        logger.warning("gemlite GGUF attached at %s", prefix)
-        layer.gemlite_linear = gl
-        # NOTE: do NOT clear layer.qweight / layer.qweight_type. GGUF's qweight
-        # is a Parameter that torch.compile captures as a graph input when
-        # tracing the embedding layer; setting it to None triggers
-        # copy_misaligned_inputs -> AssertionError during profile_run. Costs
-        # ~weight_size VRAM until model init completes.
-
-
-    @staticmethod
-    def _collect_shards(qweight, qw_type):
-        """[(ggml_type, bytes_blob)] in apply() order; unpads fused shards."""
-        shard_offset_map = getattr(qweight, "shard_offset_map", None)
-        if shard_offset_map is None:
-            return [(int(qw_type.weight_type), qweight.data.contiguous())]
-
-        shard_ids = list(qweight.shard_id)
-        if "q" in shard_ids:
-            shard_ids = ["q", "k", "v"]  # canonicalize QKV
-        out = []
-        for i in shard_ids:
-            s, e, nb = shard_offset_map[i]
-            out.append((int(qw_type.shard_weight_type[i]),
-                        qweight.data[s:e, :nb].contiguous()))
-        return out
-
-    def _build_gemlite(self, layer):
-        from .gguf_loader import _decoders, decode, supported_ggml_types
-
-        qweight = layer.qweight
-        shards = self._collect_shards(qweight, layer.qweight_type)
-
-        supported = supported_ggml_types()
-        if any(t not in supported for t, _ in shards):
-            return None
-        nbits_set = {_decoders()[t][0] for t, _ in shards}
-        if len(nbits_set) != 1:
-            return None  # mixed bitwidths: fall back
-        nbits = nbits_set.pop()
-
-        # tensor_shape = (out_total, in_per_partition), set in create_weights.
-        K = qweight.tensor_shape[1] if hasattr(qweight, "tensor_shape") else None
-        if K is None:
-            return None
-
-        dtype = _pick_dtype(self, attr="params_dtype", default=torch.float16)
-        parts = [decode(t, blob, K, dtype=dtype) for t, blob in shards]
-        W_q = torch.cat([p[0] for p in parts], dim=0).contiguous()
-        scales = torch.cat([p[1] for p in parts], dim=0).contiguous()
-        zeros = torch.cat([p[2] for p in parts], dim=0).contiguous()
-
-        return _build_hqq_int(
-            bits=nbits, W_q=W_q, scales=scales, zeros=zeros,
-            device=W_q.device, dtype=dtype,
-        )

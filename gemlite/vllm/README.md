@@ -6,7 +6,7 @@ quantize fp16/bf16 checkpoints on the fly at load time.
 Supported pre-quantized formats: FP8 (dynamic block and per-tensor/channel,
 weight-only), NVFP4 W4A4, MXFP4 weight-only/dynamic, INT8 weight-only and
 dynamic, GPTQ / AWQ / GPTQMarlin / AWQMarlin int4 and int8, compressed-tensors
-NVFP4/MXFP4/MXFP8/WNA16, GGUF (Q4_0 / Q4_1 / Q4_K / Q8_0 / Q2_K).
+NVFP4/MXFP4/MXFP8/WNA16.
 
 Entry points:
 - `enable_gemlite(names=None)` — route pre-quantized checkpoints through gemlite.
@@ -110,21 +110,15 @@ restrict.
 | `A16W4_MXFP`         | MXFP4 weight-only (compressed-tensors)               |
 | `A16W8_INT8`         | INT8 weight-only                                     |
 | `A8W8_INT8_DYNAMIC`  | INT8 dynamic                                         |
-| `A16W4_HQQ_INT`      | GPTQ / AWQ / GPTQMarlin / AWQMarlin int4, HQQ int4, GGUF Q4_0 / Q4_1 / Q4_K, CT pack_quantized int4 |
-| `A16W8_HQQ_INT`      | GPTQ / AWQ int8, GGUF Q8_0, CT pack_quantized int8   |
-| `A16W2_HQQ_INT`      | GGUF Q2_K                                            |
-
-GGUF routing is available only on vLLM releases that provide the `gguf`
-quantization backend. vLLM 0.23 no longer provides that backend, so GemLite
-leaves `gguf` unregistered on that version instead of installing a broken
-override.
+| `A16W4_HQQ_INT`      | GPTQ / AWQ / GPTQMarlin / AWQMarlin int4, HQQ int4, CT pack_quantized int4 |
+| `A16W8_HQQ_INT`      | GPTQ / AWQ int8, CT pack_quantized int8              |
 
 Aliases: `A16W4_INT` → `A16W4_HQQ_INT`, `A16W8_INT` → `A16W8_HQQ_INT`.
 
 ## 4. On-the-fly quantization
 
 Quantize an **fp16 / bf16** checkpoint at load time. This path is a no-op
-on already-quantized checkpoints (FP8 / AWQ / GPTQ / GGUF / …) — those
+on already-quantized checkpoints (FP8 / AWQ / GPTQ / …) — those
 arrive with a `quant_config` attached, and the on-the-fly hook only
 replaces layers whose `quant_config is None`. For pre-quantized models use
 `VLLM_GEMLITE_ENABLE=1` (section 2/3) instead.
@@ -209,9 +203,7 @@ select it via `VLLM_GEMLITE_ONTHEFLY_QUANT`.
 - **CUDA graphs** — keep them on (vLLM default). Gemlite kernels are
   captured correctly under `torch.compile`'s PIECEWISE mode.
 - **Fallback on unsupported layers** — a warning is logged and that layer
-  keeps its stock vLLM forward path. This applies per-layer, not per-model:
-  a model with unsupported GGUF tensors still uses gemlite on the supported
-  ones.
+  keeps its stock vLLM forward path. This applies per-layer, not per-model.
 
 ## Tested
 
@@ -225,7 +217,6 @@ plain `vllm serve` via plugin):
 | `Qwen/Qwen3-4B-Instruct-2507-FP8`            | DeepSeek block FP8 128×128 | `A8W8_FP8_DYNAMIC`              |
 | `cyankiwi/Qwen3-4B-Instruct-2507-AWQ-4bit`   | CT pack-quantized int4     | `A16W4_HQQ_INT`                 |
 | `JunHowie/Qwen3-4B-Instruct-2507-GPTQ-Int4`  | GPTQ int4 (→ gptq_marlin)  | `A16W4_HQQ_INT`                 |
-| `unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_1`   | GGUF Q4_1                  | `A16W4_HQQ_INT`                 |
 
 Compatibility-checked on vLLM
 `0.23.1rc1.dev1279+gdcfebf93f` with the same Blackwell/CUDA 13 setup. This
@@ -286,8 +277,7 @@ with offline `LLM` and the same default compile/CUDA-graph settings:
 Newer vLLM's DeepGEMM warmup discovers block-FP8 layers through the stock
 `fp8_linear` selector. GemLite clears that selector after replacing the stock
 weights so the warmup does not inspect tensors that have already been packed
-and removed. The GGUF checkpoint cannot be run on this nightly because this
-vLLM release does not expose a GGUF quantization backend. The mixed Dropbox
+and removed. The mixed Dropbox
 FP8/NVFP4 checkpoint was not rechecked because it requires access to its
 private Hugging Face repository.
 
@@ -364,9 +354,7 @@ reference. Both modes produce correct generation smoke checks and valid JSON.
 
 Eight stock-vLLM control configurations also pass. The stock MXFP4 control
 fails with FlashInfer's `mm_fp4 does not support backend 'cute-dsl' with
-capability 120`; GemLite's MXFP4 paths pass on the same device. GGUF Q2/Q4/Q8
-cannot run because this nightly has removed the GGUF quantization backend;
-the capability check reports `Invalid quantization method: gguf`.
+capability 120`; GemLite's MXFP4 paths pass on the same device.
 
 Run the focused import, routing, and numerical scale regressions with:
 
@@ -389,8 +377,6 @@ The 2026-10-01 artifacts are under `/tmp/gemlite-vllm-full-matrix/`:
 `manifest.json`, `coverage.csv`, `validation-summary.json`, and per-case
 JSON/log files retain every attempt, including the failures and repairs.
 
-GGUF checkpoints require `--hf-config-path <hf-repo>` on `vllm serve`, and
-must use `--dtype float16` (vLLM rejects `bfloat16` for GGUF).
 
 ## Troubleshooting
 
@@ -404,11 +390,6 @@ must use `--dtype float16` (vLLM rejects `bfloat16` for GGUF).
   ```bash
   rm -rf ~/.cache/vllm/torch_compile_cache
   ```
-
-- **GGUF + bfloat16 rejected** — vLLM only accepts `float16` / `float32`
-  for GGUF quant. Pass `--dtype float16`. Also pass `--hf-config-path
-  <unquantized-repo>` if the GGUF repo doesn't ship a `config.json`
-  (e.g. `unsloth/*-GGUF` repos).
 
 - **`collective_rpc` with custom functions** — set
   `VLLM_ALLOW_INSECURE_SERIALIZATION=1` to let vLLM pickle arbitrary
