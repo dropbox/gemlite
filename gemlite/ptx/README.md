@@ -102,6 +102,7 @@ Most users only need `GEMLITE_BACKEND=ptx` and `VLLM_GEMLITE_ENABLE=1` (plus `GE
 | `GEMLITE_BACKEND` | `triton` | Set to `ptx` before starting vLLM to use the native PTX backend (standalone Python uses `gemlite.set_backend("ptx")`). |
 | `VLLM_GEMLITE_ENABLE` | `0` | Set to `1` to route supported pre-quantized vLLM checkpoints through GemLite. |
 | `GEMLITE_PTXAS_PATH` | (unset) | Path to a standalone `ptxas` binary (e.g., a newer CUDA toolkit `ptxas` on an older driver). Compiled CUBINs are cached in `${XDG_CACHE_HOME:-$HOME/.cache}/gemlite/ptxas`. |
+| `GEMLITE_BUILD_BACKENDS` | `triton,ptx` (Linux), `triton` (other) | Build-time comma-separated backend list (`triton`, `ptx`). Set `GEMLITE_BUILD_BACKENDS=triton` during `pip install` to skip compiling `libgemlite_ptx.so`. |
 
 ### Advanced / debug
 

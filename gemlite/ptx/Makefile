@@ -1,7 +1,9 @@
 # CUDA_HOME supplies headers only. Use the NVIDIA driver's libcuda.so.
 CXX ?= c++
 CXXFLAGS ?= -O3
+ifneq ($(CUDA_HOME),)
 CPPFLAGS += -I$(CUDA_HOME)/include
+endif
 LDLIBS += -lcuda
 
 # Keep portable builds by default. Set ARCH_FLAGS=-march=native for a local build.

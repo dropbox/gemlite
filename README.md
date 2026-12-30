@@ -53,7 +53,7 @@ Extensive performance results across different bitwidths, batch sizes, and devic
 
 ## Installation
 
-Use your preferred PyTorch environment. Linux wheels include the PTX driver library for both GemLite and vLLM. A source install builds it with Make and a C++17 compiler. The build uses the CUDA driver link library and obtains CUDA and JSON headers through pip.
+Use your preferred PyTorch environment. On Linux, source installs build both the Triton and native PTX backends by default (`GEMLITE_BUILD_BACKENDS=triton,ptx`), compiling `libgemlite_ptx.so` with `make`, a C++17 compiler, the NVIDIA driver library (`libcuda`), and CUDA headers (from `CUDA_HOME` or `nvidia-cuda-runtime` via pip). If the PTX backend cannot be built (for example, missing compiler, `make`, CUDA headers, or `libcuda`), installation prints a warning and continues with the Triton backend only. The PTX backend is currently Linux-only, so non-Linux platforms default to `triton`.
 
 ### Latest (Recommended)
 
@@ -65,6 +65,14 @@ pip install git+https://github.com/dropbox/gemlite/
 
 ```bash
 pip install gemlite
+```
+
+### Selecting Backends (`GEMLITE_BUILD_BACKENDS`)
+
+Pass a comma-separated list of backends (`triton`, `ptx`) via `GEMLITE_BUILD_BACKENDS`. For example, to install the Triton backend only and skip building the PTX library:
+
+```bash
+GEMLITE_BUILD_BACKENDS=triton pip install git+https://github.com/dropbox/gemlite/
 ```
 
 ## Usage
